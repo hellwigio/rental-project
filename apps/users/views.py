@@ -1,27 +1,21 @@
-from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import Group
 from django.db import IntegrityError
-from django.middleware.csrf import get_token
-from django.utils.decorators import method_decorator
-from django.views.decorators.csrf import csrf_protect
-from rest_framework.exceptions import ValidationError
+from drf_spectacular.utils import extend_schema
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
-from .serializers import Credentials, Registration
-
-
-class CsrfToken(APIView):
-    permission_classes = [AllowAny]
-
-    def get(self, request):
-        return Response({"csrfToken": get_token(request)})
+from .serializers import LogoutSerializer, Registration, UserProfileSerializer
 
 
 class Register(APIView):
     permission_classes = [AllowAny]
 
+    @extend_schema(request=Registration, responses={201: Registration}, tags=["Users"])
     def post(self, request):
         serializer = Registration(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -32,27 +26,40 @@ class Register(APIView):
         return Response(serializer.data, status=201)
 
 
-@method_decorator(csrf_protect, name="dispatch")
-class Login(APIView):
-    permission_classes = [AllowAny]
+@extend_schema(tags=["Users"])
+class Login(TokenObtainPairView):
+    pass
 
-    def post(self, request):
-        data = Credentials(data=request.data)
-        data.is_valid(raise_exception=True)
-        user = authenticate(request=request, **data.validated_data)
-        if user is None:
-            raise ValidationError("Invalid credentials.")
-        login(request, user)
-        return Response({"id": user.pk, "csrfToken": get_token(request)})
+
+@extend_schema(tags=["Users"])
+class RefreshTokenView(TokenRefreshView):
+    pass
 
 
 class Logout(APIView):
+    @extend_schema(request=LogoutSerializer, responses={204: None}, tags=["Users"])
     def post(self, request):
-        logout(request)
+        serializer = LogoutSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            token = RefreshToken(serializer.validated_data["refresh"])
+        except TokenError as exc:
+            raise ValidationError({"refresh": "Invalid or expired token."}) from exc
+        if str(token.get("user_id")) != str(request.user.pk):
+            raise PermissionDenied("Token does not belong to the authenticated user.")
+        token.blacklist()
         return Response(status=204)
 
 
+class Me(APIView):
+    @extend_schema(responses=UserProfileSerializer, tags=["Users"])
+    def get(self, request):
+        return Response(UserProfileSerializer(request.user).data)
+
+
 class BecomeLandlord(APIView):
+    @extend_schema(request=None, responses={204: None}, tags=["Users"])
     def post(self, request):
-        request.user.groups.add(Group.objects.get(name="landlord"))
+        group, _ = Group.objects.get_or_create(name="landlord")
+        request.user.groups.add(group)
         return Response(status=204)

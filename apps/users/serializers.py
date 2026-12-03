@@ -20,6 +20,14 @@ class Registration(serializers.ModelSerializer):
         return User.objects.create_user(**validated_data)
 
 
-class Credentials(serializers.Serializer):
-    email = serializers.EmailField()
-    password = serializers.CharField(trim_whitespace=False, write_only=True)
+class UserProfileSerializer(serializers.ModelSerializer):
+    groups = serializers.SlugRelatedField(many=True, read_only=True, slug_field="name")
+
+    class Meta:
+        model = User
+        fields = ["id", "name", "email", "groups", "date_joined", "last_login"]
+        read_only_fields = ["id", "name", "email", "groups", "date_joined", "last_login"]
+
+
+class LogoutSerializer(serializers.Serializer):
+    refresh = serializers.CharField()

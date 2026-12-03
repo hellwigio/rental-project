@@ -1,0 +1,677 @@
+from datetime import date, timedelta
+from decimal import Decimal
+from io import StringIO
+from unittest.mock import patch
+
+from django.contrib.auth.models import Group
+from django.core.management import call_command
+from rest_framework.test import APIClient, APITestCase
+
+from apps.bookings.models import Booking
+from apps.listings.models import Listing, ListingView
+from apps.reviews.models import Review
+from apps.users.models import User
+
+
+def create_user(email, name="User", password="Strong-demo-password-210!", landlord=False):
+    user = User.objects.create_user(email=email, password=password, name=name)
+    if landlord:
+        group, _ = Group.objects.get_or_create(name="landlord")
+        user.groups.add(group)
+    return user
+
+
+class AuthAndProfileTests(APITestCase):
+    def setUp(self):
+        self.password = "Strong-demo-password-210!"
+
+    def test_register_validations_and_email_normalization(self):
+        payload = {"name": "Alice", "email": "Alice@Example.COM", "password": self.password}
+        res = self.client.post("/api/users/register/", payload, format="json")
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.data["email"], "alice@example.com")
+
+        dup = self.client.post("/api/users/register/", payload, format="json")
+        self.assertEqual(dup.status_code, 400)
+
+        weak = self.client.post(
+            "/api/users/register/",
+            {"name": "Bob", "email": "bob@example.com", "password": "123"},
+            format="json",
+        )
+        self.assertEqual(weak.status_code, 400)
+
+    def test_login_sets_last_login_and_me_shows_roles(self):
+        user = create_user("member@example.com", name="Member", password=self.password)
+        self.assertIsNone(user.last_login)
+
+        bad = self.client.post(
+            "/api/users/login/",
+            {"email": "member@example.com", "password": "wrong-password"},
+            format="json",
+        )
+        self.assertEqual(bad.status_code, 401)
+
+        self.assertEqual(self.client.get("/api/users/me/").status_code, 401)
+
+        login = self.client.post(
+            "/api/users/login/",
+            {"email": "member@example.com", "password": self.password},
+            format="json",
+        )
+        self.assertEqual(login.status_code, 200)
+        self.assertIn("access", login.data)
+        self.assertIn("refresh", login.data)
+
+        user.refresh_from_db()
+        self.assertIsNotNone(user.last_login)
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}")
+        me = self.client.get("/api/users/me/")
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.data["email"], "member@example.com")
+        self.assertEqual(me.data["groups"], ["renter"])
+
+        self.assertEqual(self.client.post("/api/users/landlord/").status_code, 204)
+        self.assertEqual(self.client.post("/api/users/landlord/").status_code, 204)
+        me_after = self.client.get("/api/users/me/")
+        self.assertEqual(sorted(me_after.data["groups"]), ["landlord", "renter"])
+
+    def test_refresh_rotation_and_logout_blacklisting(self):
+        create_user("jwt@example.com", password=self.password)
+        create_user("other@example.com", password=self.password)
+
+        login_main = self.client.post(
+            "/api/users/login/",
+            {"email": "jwt@example.com", "password": self.password},
+            format="json",
+        )
+        login_other = self.client.post(
+            "/api/users/login/",
+            {"email": "other@example.com", "password": self.password},
+            format="json",
+        )
+        old_refresh = login_main.data["refresh"]
+
+        refreshed = self.client.post("/api/users/token/refresh/", {"refresh": old_refresh}, format="json")
+        self.assertEqual(refreshed.status_code, 200)
+        new_refresh = refreshed.data["refresh"]
+        self.assertNotEqual(new_refresh, old_refresh)
+
+        reuse_old = self.client.post("/api/users/token/refresh/", {"refresh": old_refresh}, format="json")
+        self.assertEqual(reuse_old.status_code, 401)
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {refreshed.data['access']}")
+        foreign_logout = self.client.post(
+            "/api/users/logout/",
+            {"refresh": login_other.data["refresh"]},
+            format="json",
+        )
+        self.assertEqual(foreign_logout.status_code, 403)
+
+        bad_logout = self.client.post("/api/users/logout/", {"refresh": "not-a-token"}, format="json")
+        self.assertEqual(bad_logout.status_code, 400)
+
+        ok_logout = self.client.post("/api/users/logout/", {"refresh": new_refresh}, format="json")
+        self.assertEqual(ok_logout.status_code, 204)
+
+        reuse_logged_out = self.client.post("/api/users/token/refresh/", {"refresh": new_refresh}, format="json")
+        self.assertEqual(reuse_logged_out.status_code, 401)
+
+
+class ListingCatalogTests(APITestCase):
+    def setUp(self):
+        self.landlord1 = create_user("l1@example.com", name="L1", landlord=True)
+        self.landlord2 = create_user("l2@example.com", name="L2", landlord=True)
+        self.renter = create_user("renter@example.com", name="Renter")
+
+        self.berlin = Listing.objects.create(
+            landlord=self.landlord1,
+            title="Sunny Loft",
+            description="Bright loft in Mitte",
+            city="Berlin",
+            district="Mitte",
+            nightly_price=Decimal("120.00"),
+            rooms=2,
+            housing_type=Listing.HousingType.APARTMENT,
+        )
+        self.munich = Listing.objects.create(
+            landlord=self.landlord1,
+            title="Quiet Room",
+            description="Cozy garden view",
+            city="Munich",
+            district="Schwabing",
+            nightly_price=Decimal("60.00"),
+            rooms=1,
+            housing_type=Listing.HousingType.ROOM,
+        )
+        self.hamburg = Listing.objects.create(
+            landlord=self.landlord2,
+            title="Harbor House",
+            description="Family house",
+            city="Hamburg",
+            district="Altona",
+            nightly_price=Decimal("200.00"),
+            rooms=4,
+            housing_type=Listing.HousingType.HOUSE,
+        )
+        self.hidden = Listing.objects.create(
+            landlord=self.landlord1,
+            title="Hidden Studio",
+            description="Not published",
+            city="Berlin",
+            district="Kreuzberg",
+            nightly_price=Decimal("90.00"),
+            rooms=1,
+            housing_type=Listing.HousingType.STUDIO,
+            is_active=False,
+        )
+
+    def test_permissions_and_visibility(self):
+        self.assertEqual(self.client.get("/api/listings/").status_code, 200)
+        self.assertEqual(self.client.get("/api/listings/popular/").status_code, 200)
+        self.assertEqual(self.client.post("/api/listings/", {}, format="json").status_code, 401)
+        self.assertEqual(self.client.get("/api/listings/mine/").status_code, 401)
+
+        self.client.force_authenticate(self.renter)
+        self.assertEqual(
+            self.client.post(
+                "/api/listings/",
+                {
+                    "title": "X",
+                    "description": "Y",
+                    "city": "Berlin",
+                    "nightly_price": "50.00",
+                    "rooms": 1,
+                    "housing_type": "room",
+                },
+                format="json",
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.patch(f"/api/listings/{self.berlin.pk}/", {"title": "Hack"}, format="json").status_code, 403)
+        self.assertEqual(self.client.delete(f"/api/listings/{self.berlin.pk}/").status_code, 403)
+        self.assertEqual(self.client.get(f"/api/listings/{self.hidden.pk}/").status_code, 404)
+        self.assertEqual(self.client.patch(f"/api/listings/{self.hidden.pk}/", {"is_active": True}, format="json").status_code, 404)
+
+        self.client.force_authenticate(self.landlord2)
+        self.assertEqual(self.client.patch(f"/api/listings/{self.berlin.pk}/", {"title": "Hack"}, format="json").status_code, 403)
+
+        self.client.force_authenticate(self.landlord1)
+        mine = self.client.get("/api/listings/mine/")
+        self.assertEqual(mine.status_code, 200)
+        self.assertEqual([item["id"] for item in mine.data["results"]], [self.hidden.pk, self.munich.pk, self.berlin.pk])
+
+        hidden_detail = self.client.get(f"/api/listings/{self.hidden.pk}/")
+        self.assertEqual(hidden_detail.status_code, 200)
+        self.assertEqual(ListingView.objects.filter(listing=self.hidden).count(), 0)
+
+        reactivate = self.client.patch(f"/api/listings/{self.hidden.pk}/", {"is_active": True}, format="json")
+        self.assertEqual(reactivate.status_code, 200)
+        self.assertTrue(reactivate.data["is_active"])
+
+        self.assertEqual(self.client.delete(f"/api/listings/{self.munich.pk}/").status_code, 204)
+        self.assertFalse(Listing.objects.filter(pk=self.munich.pk).exists())
+
+    def test_filters_pagination_and_popular_queries(self):
+        res = self.client.get(
+            "/api/listings/",
+            {
+                "city": "berlin",
+                "district": "mitte",
+                "housing_type": "apartment",
+                "min_price": 100,
+                "max_price": 150,
+                "min_rooms": 2,
+                "max_rooms": 3,
+                "search": "Loft",
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data["count"], 1)
+        self.assertEqual(res.data["results"][0]["id"], self.berlin.pk)
+
+        self.client.get("/api/listings/", {"search": "  Garden  "})
+        self.client.get("/api/listings/", {"search": "garden"})
+        popular = self.client.get("/api/listings/popular/")
+        self.assertEqual(popular.status_code, 200)
+        self.assertEqual(popular.data[0], {"keyword": "garden", "count": 2})
+        self.assertEqual(popular.data[1], {"keyword": "loft", "count": 1})
+
+        too_long = self.client.get("/api/listings/", {"search": "x" * 201})
+        self.assertEqual(too_long.status_code, 400)
+
+        paged = self.client.get("/api/listings/", {"page": 2, "page_size": 2})
+        self.assertEqual(paged.status_code, 200)
+        self.assertEqual(paged.data["count"], 3)
+        self.assertEqual(len(paged.data["results"]), 1)
+
+        capped = self.client.get("/api/listings/", {"page_size": 500})
+        self.assertEqual(capped.status_code, 200)
+        self.assertEqual(len(capped.data["results"]), 3)
+
+    def test_metrics_and_ordering_with_views_and_reviews(self):
+        for _ in range(3):
+            ListingView.objects.create(listing=self.berlin, user=self.renter)
+        ListingView.objects.create(listing=self.munich, user=self.renter)
+
+        b1 = Booking.objects.create(
+            listing=self.berlin,
+            renter=self.renter,
+            start_date=date(2030, 1, 1),
+            end_date=date(2030, 1, 3),
+            total_price=Decimal("240.00"),
+            status=Booking.Status.CHECKED_IN,
+        )
+        b2 = Booking.objects.create(
+            listing=self.berlin,
+            renter=self.renter,
+            start_date=date(2030, 2, 1),
+            end_date=date(2030, 2, 3),
+            total_price=Decimal("240.00"),
+            status=Booking.Status.CHECKED_IN,
+        )
+        b3 = Booking.objects.create(
+            listing=self.munich,
+            renter=self.renter,
+            start_date=date(2030, 3, 1),
+            end_date=date(2030, 3, 3),
+            total_price=Decimal("120.00"),
+            status=Booking.Status.CHECKED_IN,
+        )
+        Review.objects.create(booking=b1, rating=4, comment="Good")
+        Review.objects.create(booking=b2, rating=5, comment="Great")
+        Review.objects.create(booking=b3, rating=3, comment="Okay")
+
+        # Multiple views must not distort average_rating or reviews_count
+        berlin_detail = self.client.get(f"/api/listings/{self.berlin.pk}/")
+        self.assertEqual(berlin_detail.data["views_count"], 4)
+        self.assertEqual(berlin_detail.data["reviews_count"], 2)
+        self.assertEqual(berlin_detail.data["average_rating"], 4.5)
+
+        by_price_asc = self.client.get("/api/listings/", {"ordering": "nightly_price"})
+        self.assertEqual(
+            [item["id"] for item in by_price_asc.data["results"]],
+            [self.munich.pk, self.berlin.pk, self.hamburg.pk],
+        )
+
+        by_views_desc = self.client.get("/api/listings/", {"ordering": "-views"})
+        self.assertEqual(
+            [item["id"] for item in by_views_desc.data["results"]],
+            [self.berlin.pk, self.munich.pk, self.hamburg.pk],
+        )
+
+        by_reviews_desc = self.client.get("/api/listings/", {"ordering": "-reviews"})
+        self.assertEqual(
+            [item["id"] for item in by_reviews_desc.data["results"]],
+            [self.berlin.pk, self.munich.pk, self.hamburg.pk],
+        )
+
+        by_rating_desc = self.client.get("/api/listings/", {"ordering": "-rating"})
+        self.assertEqual(
+            [item["id"] for item in by_rating_desc.data["results"]],
+            [self.berlin.pk, self.munich.pk, self.hamburg.pk],
+        )
+
+        by_rating_asc = self.client.get("/api/listings/", {"ordering": "rating"})
+        self.assertEqual(
+            [item["id"] for item in by_rating_asc.data["results"]],
+            [self.munich.pk, self.berlin.pk, self.hamburg.pk],
+        )
+
+
+class BookingAndAnalyticsTests(APITestCase):
+    def setUp(self):
+        self.landlord1 = create_user("host1@example.com", name="Host1", landlord=True)
+        self.landlord2 = create_user("host2@example.com", name="Host2", landlord=True)
+        self.renter = create_user("guest@example.com", name="Guest")
+        self.listing1 = Listing.objects.create(
+            landlord=self.landlord1,
+            title="Host1 Flat",
+            description="Desc",
+            city="Berlin",
+            nightly_price=Decimal("100.00"),
+            rooms=2,
+            housing_type=Listing.HousingType.APARTMENT,
+        )
+        self.listing1_idle = Listing.objects.create(
+            landlord=self.landlord1,
+            title="Host1 Hidden",
+            description="Hidden",
+            city="Berlin",
+            nightly_price=Decimal("150.00"),
+            rooms=1,
+            housing_type=Listing.HousingType.STUDIO,
+            is_active=False,
+        )
+        self.listing2 = Listing.objects.create(
+            landlord=self.landlord2,
+            title="Host2 Flat",
+            description="Desc",
+            city="Hamburg",
+            nightly_price=Decimal("200.00"),
+            rooms=3,
+            housing_type=Listing.HousingType.HOUSE,
+        )
+
+    def test_booking_pricing_immutability_and_boundary_dates(self):
+        today = date(2030, 5, 10)
+        with patch("django.utils.timezone.localdate", return_value=today):
+            self.client.force_authenticate(self.landlord1)
+            self.assertEqual(
+                self.client.post(
+                    "/api/bookings/",
+                    {"listing": self.listing1.pk, "start_date": "2030-05-10", "end_date": "2030-05-12"},
+                    format="json",
+                ).status_code,
+                403,
+            )
+
+            self.client.force_authenticate(self.renter)
+            self.assertEqual(
+                self.client.post(
+                    "/api/bookings/",
+                    {"listing": self.listing1.pk, "start_date": "2030-05-09", "end_date": "2030-05-11"},
+                    format="json",
+                ).status_code,
+                400,
+            )
+            self.assertEqual(
+                self.client.post(
+                    "/api/bookings/",
+                    {"listing": self.listing1.pk, "start_date": "2030-05-12", "end_date": "2030-05-12"},
+                    format="json",
+                ).status_code,
+                400,
+            )
+            self.assertEqual(
+                self.client.post(
+                    "/api/bookings/",
+                    {"listing": self.listing1_idle.pk, "start_date": "2030-05-10", "end_date": "2030-05-12"},
+                    format="json",
+                ).status_code,
+                404,
+            )
+
+            first = self.client.post(
+                "/api/bookings/",
+                {"listing": self.listing1.pk, "start_date": "2030-05-10", "end_date": "2030-05-13"},
+                format="json",
+            )
+            self.assertEqual(first.status_code, 201)
+            self.assertEqual(first.data["total_price"], "300.00")
+
+            # Price change must not mutate existing booking total_price
+            self.listing1.nightly_price = Decimal("250.00")
+            self.listing1.save()
+            self.assertEqual(self.client.get(f"/api/bookings/{first.data['id']}/").data["total_price"], "300.00")
+
+            # Checkout day == next checkin day is allowed
+            adjacent = self.client.post(
+                "/api/bookings/",
+                {"listing": self.listing1.pk, "start_date": "2030-05-13", "end_date": "2030-05-15"},
+                format="json",
+            )
+            self.assertEqual(adjacent.status_code, 201)
+            self.assertEqual(adjacent.data["total_price"], "500.00")
+
+            # Rejecting adjacent booking frees those dates
+            self.client.force_authenticate(self.landlord1)
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/bookings/{adjacent.data['id']}/status/",
+                    {"status": "rejected"},
+                    format="json",
+                ).status_code,
+                200,
+            )
+            self.client.force_authenticate(self.renter)
+            rebooked = self.client.post(
+                "/api/bookings/",
+                {"listing": self.listing1.pk, "start_date": "2030-05-13", "end_date": "2030-05-15"},
+                format="json",
+            )
+            self.assertEqual(rebooked.status_code, 201)
+
+    def test_check_in_window_periods_and_analytics_isolation(self):
+        today = date(2030, 8, 10)
+        b_completed = Booking.objects.create(
+            listing=self.listing1,
+            renter=self.renter,
+            start_date=date(2030, 8, 1),
+            end_date=date(2030, 8, 5),
+            total_price=Decimal("400.00"),
+            status=Booking.Status.CHECKED_IN,
+        )
+        Review.objects.create(booking=b_completed, rating=4, comment="Nice")
+
+        b_checked_in = Booking.objects.create(
+            listing=self.listing1,
+            renter=self.renter,
+            start_date=date(2030, 8, 10),
+            end_date=date(2030, 8, 12),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.CONFIRMED,
+        )
+        Booking.objects.create(
+            listing=self.listing1,
+            renter=self.renter,
+            start_date=date(2030, 8, 20),
+            end_date=date(2030, 8, 22),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.PENDING,
+        )
+        Booking.objects.create(
+            listing=self.listing1,
+            renter=self.renter,
+            start_date=date(2030, 8, 25),
+            end_date=date(2030, 8, 27),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.CANCELLED,
+        )
+        Booking.objects.create(
+            listing=self.listing1,
+            renter=self.renter,
+            start_date=date(2030, 8, 28),
+            end_date=date(2030, 8, 30),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.REJECTED,
+        )
+        # Other landlord's booking & view must not leak into host1 analytics
+        Booking.objects.create(
+            listing=self.listing2,
+            renter=self.renter,
+            start_date=date(2030, 8, 10),
+            end_date=date(2030, 8, 13),
+            total_price=Decimal("600.00"),
+            status=Booking.Status.CONFIRMED,
+        )
+        ListingView.objects.create(listing=self.listing1, user=self.renter)
+        ListingView.objects.create(listing=self.listing1, user=self.renter)
+        ListingView.objects.create(listing=self.listing2, user=self.renter)
+
+        self.client.force_authenticate(self.landlord1)
+        with patch("django.utils.timezone.localdate", return_value=date(2030, 8, 9)):
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/bookings/{b_checked_in.pk}/status/",
+                    {"status": "checked_in"},
+                    format="json",
+                ).status_code,
+                400,
+            )
+        with patch("django.utils.timezone.localdate", return_value=date(2030, 8, 12)):
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/bookings/{b_checked_in.pk}/status/",
+                    {"status": "checked_in"},
+                    format="json",
+                ).status_code,
+                400,
+            )
+        with patch("django.utils.timezone.localdate", return_value=today):
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/bookings/{b_checked_in.pk}/status/",
+                    {"status": "checked_in"},
+                    format="json",
+                ).status_code,
+                200,
+            )
+            active = self.client.get("/api/bookings/?period=active")
+            self.assertEqual(active.data["count"], 2)
+            completed = self.client.get("/api/bookings/?period=completed")
+            self.assertEqual(completed.data["count"], 1)
+            self.assertEqual(self.client.get("/api/bookings/?period=invalid").status_code, 400)
+
+            analytics = self.client.get("/api/bookings/analytics/")
+            self.assertEqual(analytics.status_code, 200)
+            self.assertEqual(
+                analytics.data,
+                {
+                    "financials": {
+                        "total_earnings": "600.00",
+                        "completed_earnings": "400.00",
+                        "currency": "EUR",
+                    },
+                    "bookings": {
+                        "total": 5,
+                        "pending": 1,
+                        "confirmed": 0,
+                        "checked_in": 1,
+                        "completed": 1,
+                        "cancelled": 1,
+                        "rejected": 1,
+                    },
+                    "listings": {
+                        "total": 2,
+                        "active": 1,
+                        "with_bookings": 1,
+                        "total_views": 2,
+                        "average_rating": 4.0,
+                    },
+                },
+            )
+
+        self.client.force_authenticate(self.renter)
+        self.assertEqual(self.client.get("/api/bookings/analytics/").status_code, 403)
+
+
+class ReviewTests(APITestCase):
+    def test_review_filtering_hiding_and_rating_bounds(self):
+        host = create_user("rhost@example.com", landlord=True)
+        guest = create_user("rguest@example.com")
+        listing1 = Listing.objects.create(
+            landlord=host,
+            title="L1",
+            description="D1",
+            city="Berlin",
+            nightly_price=Decimal("80.00"),
+            rooms=1,
+            housing_type=Listing.HousingType.STUDIO,
+        )
+        listing2 = Listing.objects.create(
+            landlord=host,
+            title="L2",
+            description="D2",
+            city="Berlin",
+            nightly_price=Decimal("90.00"),
+            rooms=1,
+            housing_type=Listing.HousingType.STUDIO,
+        )
+        b1 = Booking.objects.create(
+            listing=listing1,
+            renter=guest,
+            start_date=date(2030, 1, 1),
+            end_date=date(2030, 1, 3),
+            total_price=Decimal("160.00"),
+            status=Booking.Status.CHECKED_IN,
+        )
+        b2 = Booking.objects.create(
+            listing=listing2,
+            renter=guest,
+            start_date=date(2030, 2, 1),
+            end_date=date(2030, 2, 3),
+            total_price=Decimal("180.00"),
+            status=Booking.Status.CHECKED_IN,
+        )
+        Review.objects.create(booking=b1, rating=5, comment="One")
+
+        self.client.force_authenticate(guest)
+        with patch("django.utils.timezone.localdate", return_value=date(2030, 2, 4)):
+            self.assertEqual(self.client.post("/api/reviews/", {"booking": b2.pk, "rating": 0}, format="json").status_code, 400)
+            self.assertEqual(self.client.post("/api/reviews/", {"booking": b2.pk, "rating": 6}, format="json").status_code, 400)
+            self.assertEqual(self.client.post("/api/reviews/", {"booking": b2.pk, "rating": 4}, format="json").status_code, 201)
+
+        filtered = self.client.get("/api/reviews/", {"booking__listing": listing1.pk})
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual(filtered.data["count"], 1)
+
+        listing1.is_active = False
+        listing1.save(update_fields=["is_active"])
+        after_hide = self.client.get("/api/reviews/")
+        self.assertEqual(after_hide.data["count"], 1)
+
+
+class DocsAndAdminTests(APITestCase):
+    def test_openapi_endpoints_and_schema_validation(self):
+        self.assertEqual(self.client.get("/api/schema/").status_code, 200)
+        self.assertEqual(self.client.get("/api/docs/").status_code, 200)
+        self.assertEqual(self.client.get("/api/redoc/").status_code, 200)
+        output = StringIO()
+        call_command("spectacular", "--validate", "--fail-on-warn", stdout=output)
+        self.assertIn("Rental Project API", output.getvalue())
+
+    def test_admin_pages_and_actions(self):
+        anon_res = self.client.get("/admin/")
+        self.assertEqual(anon_res.status_code, 302)
+        self.assertIn("/admin/login/", anon_res["Location"])
+        self.assertEqual(self.client.get("/admin/login/").status_code, 200)
+
+        superuser = User.objects.create_superuser("admin@example.com", name="Admin", password="Strong-demo-password-210!")
+        listing = Listing.objects.create(
+            landlord=superuser,
+            title="Admin Flat",
+            description="Desc",
+            city="Berlin",
+            nightly_price=Decimal("100.00"),
+            rooms=1,
+            housing_type=Listing.HousingType.APARTMENT,
+        )
+        booking = Booking.objects.create(
+            listing=listing,
+            renter=create_user("adminguest@example.com"),
+            start_date=date(2030, 1, 1),
+            end_date=date(2030, 1, 3),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.CHECKED_IN,
+        )
+        Review.objects.create(booking=booking, rating=5, comment="Nice")
+
+        client = APIClient()
+        client.force_login(superuser)
+        for url in (
+            "/admin/",
+            "/admin/users/user/",
+            "/admin/listings/listing/",
+            "/admin/listings/searchevent/",
+            "/admin/listings/listingview/",
+            "/admin/bookings/booking/",
+            "/admin/reviews/review/",
+        ):
+            res = client.get(url)
+            self.assertEqual(res.status_code, 200, url)
+
+        client.post(
+            "/admin/listings/listing/",
+            {"action": "mark_inactive", "_selected_action": [str(listing.pk)]},
+        )
+        listing.refresh_from_db()
+        self.assertFalse(listing.is_active)
+
+        client.post(
+            "/admin/listings/listing/",
+            {"action": "mark_active", "_selected_action": [str(listing.pk)]},
+        )
+        listing.refresh_from_db()
+        self.assertTrue(listing.is_active)

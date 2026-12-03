@@ -1,4 +1,5 @@
 from django_filters.rest_framework import DjangoFilterBackend
+from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.generics import ListCreateAPIView
 from rest_framework.permissions import IsAuthenticatedOrReadOnly
 
@@ -7,6 +8,10 @@ from .serializers import ReviewSerializer
 from .services import leave_review
 
 
+@extend_schema_view(
+    get=extend_schema(tags=["Reviews"]),
+    post=extend_schema(tags=["Reviews"]),
+)
 class Reviews(ListCreateAPIView):
     serializer_class = ReviewSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]

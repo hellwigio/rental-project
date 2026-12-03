@@ -18,8 +18,13 @@ jobs:
       - name: Check HTTP and migrations
         run: |
           curl --retry 30 --retry-all-errors --retry-delay 2 -fsS http://localhost:8000/api/listings/
+          curl -fsS http://localhost:8000/api/schema/ >/dev/null
+          curl -fsS http://localhost:8000/api/docs/ >/dev/null
+          curl -fsS http://localhost:8000/admin/login/ >/dev/null
+          curl -fsS http://localhost:8000/static/admin/css/base.css >/dev/null
           docker compose exec -T django python manage.py check --database default
           docker compose exec -T django python manage.py makemigrations --check --dry-run
+          docker compose exec -T django python manage.py spectacular --validate --fail-on-warn
       - name: Run tests against MySQL
         run: |
           docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'

@@ -22,6 +22,7 @@ class Booking(models.Model):
     )
     start_date = models.DateField()
     end_date = models.DateField()
+    total_price = models.DecimalField(max_digits=12, decimal_places=2)
     status = models.CharField(max_length=12, choices=Status, default=Status.PENDING)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -32,8 +33,15 @@ class Booking(models.Model):
                 condition=models.Q(start_date__lt=models.F("end_date")),
                 name="booking_valid_dates",
             ),
+            models.CheckConstraint(
+                condition=models.Q(total_price__gt=0),
+                name="booking_positive_total_price",
+            ),
         ]
         indexes = [
             models.Index(fields=["listing", "start_date", "end_date"], name="booking_listing_dates_idx"),
             models.Index(fields=["renter", "end_date"], name="booking_renter_end_idx"),
         ]
+
+    def __str__(self):
+        return f"Booking #{self.pk} ({self.listing_id})"

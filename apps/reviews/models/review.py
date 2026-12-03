@@ -21,3 +21,6 @@ class Review(models.Model):
                 name="review_rating_between_1_and_5",
             ),
         ]
+
+    def __str__(self):
+        return f"Review #{self.pk} (booking {self.booking_id})"

@@ -1,14 +1,14 @@
 # Rental Project
 
-Backend для аренды жилья в Германии. Django REST Framework, MySQL и Docker Compose.
+Backend для аренды жилья в Германии. Django REST Framework, SimpleJWT, drf-spectacular (OpenAPI / Swagger), Django Admin, MySQL и Docker Compose.
 
 ## Схема данных
 
 | Django-приложение | Таблица | Данные |
 | --- | --- | --- |
 | `apps/users` | `users_user` | Уникальный email для входа, имя, хеш пароля и служебные поля Django Auth. |
-| `apps/listings` | `listings_listing` | Владелец, заголовок, описание, город, район, тип жилья, количество комнат, цена за ночь в EUR, признак видимости и даты создания и изменения. |
-| `apps/bookings` | `bookings_booking` | Объявление, арендатор, даты заезда и выезда, статус и даты создания и изменения. |
+| `apps/listings` | `listings_listing`, `listings_listingview`, `listings_searchevent` | Объявления (владелец, адрес, тип жилья, комнаты, цена за ночь в EUR, активность), а также просмотры карточек и поисковые запросы. |
+| `apps/bookings` | `bookings_booking` | Объявление, арендатор, даты заезда и выезда, зафиксированная итоговая стоимость (`total_price`), статус и даты создания и изменения. |
 | `apps/reviews` | `reviews_review` | Бронирование, оценка 1–5, комментарий и дата создания. Автор и объявление определяются через бронь. |
 
 У пользователя может быть несколько объявлений и бронирований. У объявления
@@ -19,21 +19,21 @@ Backend для аренды жилья в Германии. Django REST Framewor
 `renter`.
 Даты хранятся как календарные дни. Дата выезда исключается из интервала
 `[start_date, end_date)`, поэтому выезд и следующий заезд могут быть в один день.
-Схема проверяет порядок дат, положительную цену, количество комнат и диапазон
+На момент бронирования в `total_price` фиксируется сумма `nightly_price * количество_ночей`,
+поэтому последующее изменение цены объявления не переписывает историю броней.
+Схема проверяет порядок дат, положительную цену и `total_price`, количество комнат и диапазон
 оценок. Индексы покрывают сортировку активных объявлений по цене и дате создания,
 поиск броней объявления по датам и выборку броней арендатора по дате выезда.
 
-История бронирований и отзывов защищена внешними ключами. Объявление без броней
+История бронирований и отзывов защищена внешними ключами (`PROTECT`). Объявление без броней
 можно удалить. Для объявления с историей предусмотрено скрытие через `is_active`.
 
 ## Компоненты
 
 1. Поднять отдельные сервисы `db` и `django` через Docker Compose. Данные MySQL
-   сохраняются в томе `mysql_data`. Порт базы доступен внутри сети Compose.
-2. Создать пользовательскую модель до первой миграции, затем описать
-   объявления, бронирования и отзывы. Модели лежат в пакете `models/` каждого
-   приложения. Маршруты приложений подключаются через `apps/urls.py`.
-3. Применить миграции к чистой базе и проверить связность и ограничения схемы.
+   сохраняются в томе `mysql_data`. Порт базы доступен только внутри сети Compose.
+2. Статика Django Admin собирается при сборке образа и отдаётся через `WhiteNoise`.
+3. Применить миграции к чистой базе и проверить связность, ограничения схемы и OpenAPI-спецификацию.
 
 ## Запуск
 
@@ -47,57 +47,73 @@ docker compose logs -f django
 ```
 
 Django ждёт готовности MySQL, применяет миграции и запускает Gunicorn
-на `127.0.0.1:8000`. Проверить окружение и применённые миграции:
+на `127.0.0.1:8000`. Создать суперпользователя для Django Admin и проверить окружение:
 
 ```sh
+docker compose exec django python manage.py createsuperuser
 docker compose exec django python manage.py check --database default
 docker compose exec django python manage.py showmigrations
 docker compose exec django python manage.py makemigrations --check --dry-run
+docker compose exec django python manage.py spectacular --validate --fail-on-warn
 ```
 
 После изменения кода пересоберите образ командой `docker compose up --build -d`.
 При запуске Django напрямую для локальной разработки можно указать
 `DJANGO_USE_SQLITE=true`. Docker Compose использует MySQL.
 
-## HTTP API
+## HTTP API, OpenAPI и Django Admin
 
-Базовый путь `/api/`. Тела запросов — JSON. Списки используют страницы
+- Swagger UI: `/api/docs/`
+- ReDoc: `/api/redoc/`
+- OpenAPI Schema: `/api/schema/`
+- Django Admin: `/admin/` (использует стандартные Django-сессии и CSRF; для HTTPS за reverse proxy задайте `DJANGO_HTTPS=true`)
+
+Базовый путь API — `/api/`. Тела запросов — JSON. Списки используют страницы
 `page` и `page_size` (по умолчанию 20, максимум 100).
-Для входа запросите `GET /api/users/csrf/`, сохраните cookie и передайте
-`csrfToken` в заголовке `X-CSRFToken` при логине. После логина используйте
-обновлённый токен из ответа и cookie сессии для изменяющих запросов.
+Аутентификация в API — **JWT (`Authorization: Bearer <access>`)**: `POST /api/users/login/`
+возвращает `access` (30 мин) и `refresh` (1 день), `POST /api/users/token/refresh/`
+выдаёт новую пару токенов с ротацией и занесением старого `refresh` в blacklist,
+а `POST /api/users/logout/` отзывает переданный `refresh` токен.
 
 | Маршрут после /api/ | Действие |
 | --- | --- |
 | POST users/register/ | Имя, email и пароль в полях name, email, password |
-| POST users/login/, users/logout/ | Вход по email/password и завершение сессии |
+| POST users/login/ | Вход по email/password, возвращает `access` и `refresh` |
+| POST users/token/refresh/ | Ротация `refresh` и выдача новой пары токенов |
+| POST users/logout/ | Отзыв собственного `refresh` токена в blacklist (`{"refresh": "..."}`) |
+| GET users/me/ | Профиль текущего пользователя и его роли (`groups`) |
 | POST users/landlord/ | Самостоятельно подключить возможность сдавать жильё |
-| GET, POST listings/ | Публичный каталог и создание объявления арендодателем |
-| GET, PUT, PATCH, DELETE listings/{id}/ | Просмотр, редактирование или удаление. Для скрытия PATCH с is_active=false |
+| GET, POST listings/ | Публичный каталог (`average_rating`, `reviews_count`, `views_count`) и создание объявления арендодателем |
+| GET, PUT, PATCH, DELETE listings/{id}/ | Просмотр, редактирование или удаление владельцем. Для скрытия PATCH с `is_active=false` |
 | GET listings/mine/ | Все свои объявления, включая скрытые |
 | GET listings/popular/ | 20 наиболее частых поисковых запросов |
-| GET, POST bookings/ | Свои брони и заявки на свои объекты. При создании передать listing, start_date, end_date |
-| GET bookings/{id}/ | Одна бронь для участника |
-| PATCH bookings/{id}/status/ | Поле status. Владелец принимает или отклоняет pending, отмечает заезд confirmed во время проживания. Арендатор отменяет pending или confirmed не позднее чем за два дня до заезда |
-| GET, POST reviews/ | Отзывы. Фильтр booking__listing по ID объявления. Для создания передать booking, rating и comment |
+| GET, POST bookings/ | Свои брони и заявки на свои объекты. При создании передать `listing`, `start_date`, `end_date` |
+| GET bookings/{id}/ | Одна бронь для участника (включая зафиксированную `total_price`) |
+| PATCH bookings/{id}/status/ | Поле `status`. Владелец принимает или отклоняет `pending`, отмечает заезд `confirmed` во время проживания. Арендатор отменяет `pending` или `confirmed` не позднее чем за два дня до заезда |
+| GET bookings/analytics/ | Финансовая и операционная аналитика арендодателя (`financials`, `bookings`, `listings`) |
+| GET, POST reviews/ | Отзывы. Фильтр `booking__listing` по ID объявления. Для создания передать `booking`, `rating` и `comment` |
 
-Пример поиска: `GET /api/listings/?city=Berlin&min_rooms=2&max_price=120&search=park&ordering=nightly_price`.
-Поддерживаются также district, housing_type, min_price, max_rooms. Сортировка по
-nightly_price, created_at, views и reviews, префикс минус задаёт убывание.
-Детальный просмотр публичного объявления записывает событие просмотра.
+Пример поиска: `GET /api/listings/?city=Berlin&min_rooms=2&max_price=120&search=park&ordering=-rating`.
+Поддерживаются также `district`, `housing_type`, `min_price`, `max_rooms`. Сортировка по
+`nightly_price`, `created_at`, `views`, `reviews` и `rating`, префикс минус задаёт убывание
+(объявления без оценок идут в конце списка).
+Детальный просмотр активного публичного объявления записывает событие просмотра.
 Фильтр `period=active` или `period=completed` ограничивает список бронирований.
 
 ## Проверка и защита
 
-GitHub Actions запускает Compose с пустой MySQL, проверяет миграции, полный
-HTTP-сценарий, одновременное бронирование и сохранность данных после перезапуска.
-Локально для тестов нужен доступ пользователя БД к отдельной базе test_rental.
+GitHub Actions запускает Compose с пустой MySQL, проверяет миграции, валидацию OpenAPI-схемы,
+доступность Swagger UI и Django Admin, полный набор тестов (включая одновременное бронирование)
+и сохранность данных после перезапуска.
+Локально для тестов нужен доступ пользователя БД к отдельной базе `test_rental`.
 Затем выполните `docker compose exec django python manage.py test`.
 
-На защите покажите создание двух аккаунтов, подключение группы landlord, создание
-объявления, поиск, бронь и её подтверждение. Объясните, как блокировка строки
-объявления предотвращает пересечения и почему отзыв привязан к проживанию.
-Тест tests/test_rental.py демонстрирует проверку дат заселения и выезда.
+На защите покажите Swagger UI (`/api/docs/`), Django Admin (`/admin/`), регистрацию и JWT-вход,
+подключение группы `landlord`, создание объявления, поиск/сортировку, бронь с расчётом `total_price`,
+подтверждение, отзыв и аналитику арендодателя (`GET /api/bookings/analytics/`).
+Объясните, как блокировка строки объявления предотвращает пересечения и почему отзыв привязан к проживанию.
+Тесты `tests/test_rental.py` и `tests/test_api.py` проверяют весь сценарий, права, фильтрацию,
+аналитику и конкурентное бронирование на MySQL.
 
 ## Развёртывание на EC2
 
