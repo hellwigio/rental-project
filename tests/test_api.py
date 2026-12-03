@@ -617,7 +617,9 @@ class DocsAndAdminTests(APITestCase):
     def test_openapi_endpoints_and_schema_validation(self):
         self.assertEqual(self.client.get("/api/schema/").status_code, 200)
         self.assertEqual(self.client.get("/api/docs/").status_code, 200)
-        self.assertEqual(self.client.get("/api/redoc/").status_code, 200)
+        redoc_res = self.client.get("/api/redoc/")
+        self.assertEqual(redoc_res.status_code, 200)
+        self.assertIn(b"redoc@2/bundles/redoc.standalone.js", redoc_res.content)
         output = StringIO()
         call_command("spectacular", "--validate", "--fail-on-warn", stdout=output)
         self.assertIn("Rental Project API", output.getvalue())
