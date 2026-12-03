@@ -1,11 +1,6 @@
 name: Deploy rental to AWS
 on:
   workflow_dispatch:
-    inputs:
-      account:
-        description: AWS account ID (optional if AWS_ACCOUNT_ID variable is set)
-        required: false
-        type: string
 permissions:
   contents: read
   id-token: write
@@ -79,12 +74,11 @@ jobs:
       - name: Resolve AWS account
         id: account
         env:
-          INPUT_ACCOUNT: ${{ inputs.account }}
           VAR_ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
         run: |
-          account="${INPUT_ACCOUNT:-$VAR_ACCOUNT}"
+          account="$VAR_ACCOUNT"
           if [[ ! "$account" =~ ^[0-9]{12}$ ]]; then
-            echo "::error::Provide a 12-digit AWS account ID via workflow input or repository variable AWS_ACCOUNT_ID."
+            echo "::error::Set 12-digit AWS account ID in repository variable AWS_ACCOUNT_ID."
             exit 1
           fi
           echo "::add-mask::$account"

@@ -168,9 +168,8 @@ EBS-диске. Terraform блокирует уничтожение EC2 чере
    CloudFormation создаст/обновит стек `rental-bootstrap`: приватный S3-бакет для state,
    IAM-профиль EC2 для AWS SSM (`rental-ec2-ssm`) и OIDC-роль `rental-github-deploy`
    с доступом только при запуске с Git-тегов (`refs/tags/*`).
-2. (Опционально) В GitHub → `Settings → Secrets and variables → Actions → Variables`
-   добавьте переменную `AWS_ACCOUNT_ID` (12 цифр вашего AWS-аккаунта), чтобы не
-   вводить номер при каждом запуске.
+2. В GitHub → `Settings → Secrets and variables → Actions → Variables`
+   добавьте переменную `AWS_ACCOUNT_ID` (12 цифр вашего AWS-аккаунта).
 3. Создайте и отправьте тег нужной версии:
    ```sh
    git tag v1.0.0
