@@ -8,7 +8,7 @@ from django.core.management import call_command
 from rest_framework.test import APIClient, APITestCase
 
 from apps.bookings.models import Booking
-from apps.listings.models import Listing, ListingView
+from apps.listings.models import Listing, ListingView, SearchEvent
 from apps.reviews.models import Review
 from apps.users.models import User
 
@@ -677,3 +677,77 @@ class DocsAndAdminTests(APITestCase):
         )
         listing.refresh_from_db()
         self.assertTrue(listing.is_active)
+
+
+class SeedDemoTests(APITestCase):
+    def test_seed_demo_command_is_idempotent_and_reset_preserves_real_users(self):
+        real_admin = User.objects.create_superuser("real-admin@example.com", name="Real Admin", password="Strong-demo-password-210!")
+
+        call_command("seed_demo", stdout=StringIO())
+        self.assertEqual(User.objects.filter(email__endswith="@demo.rental-project.de").count(), 4)
+        self.assertEqual(Listing.objects.count(), 14)
+        self.assertEqual(Listing.objects.filter(is_active=True).count(), 12)
+        self.assertEqual(Listing.objects.filter(is_active=False).count(), 2)
+        self.assertEqual(Booking.objects.count(), 13)
+        self.assertEqual(Review.objects.count(), 6)
+        self.assertGreater(ListingView.objects.count(), 0)
+        self.assertGreater(SearchEvent.objects.count(), 0)
+
+        catalog = self.client.get("/api/listings/")
+        self.assertEqual(catalog.status_code, 200)
+        self.assertEqual(catalog.data["count"], 12)
+
+        popular = self.client.get("/api/listings/popular/")
+        self.assertEqual(popular.status_code, 200)
+        self.assertEqual(popular.data[0]["keyword"], "berlin")
+
+        anna = User.objects.get(email="anna.host@demo.rental-project.de")
+        self.client.force_authenticate(anna)
+        analytics = self.client.get("/api/bookings/analytics/")
+        self.assertEqual(analytics.status_code, 200)
+        self.assertEqual(analytics.data["bookings"]["total"], 7)
+        self.assertEqual(analytics.data["bookings"]["completed"], 3)
+        self.assertGreater(Decimal(analytics.data["financials"]["total_earnings"]), Decimal("0.00"))
+        self.client.force_authenticate(None)
+
+        # Second invocation must not create duplicates
+        call_command("seed_demo", stdout=StringIO())
+        self.assertEqual(User.objects.filter(email__endswith="@demo.rental-project.de").count(), 4)
+        self.assertEqual(Listing.objects.count(), 14)
+        self.assertEqual(Booking.objects.count(), 13)
+        self.assertEqual(Review.objects.count(), 6)
+
+        # Reset recreates demo records without touching real users
+        call_command("seed_demo", "--reset", stdout=StringIO())
+        self.assertTrue(User.objects.filter(pk=real_admin.pk).exists())
+        self.assertEqual(Listing.objects.count(), 14)
+        self.assertEqual(Booking.objects.count(), 13)
+        self.assertEqual(Review.objects.count(), 6)
+
+    def test_admin_seed_demo_endpoint_permissions_and_flow(self):
+        staff = User.objects.create_user("staff@example.com", name="Staff", password="Strong-demo-password-210!", is_staff=True)
+        superuser = User.objects.create_superuser("super@example.com", name="Super", password="Strong-demo-password-210!")
+
+        staff_client = APIClient()
+        staff_client.force_login(staff)
+        self.assertEqual(staff_client.post("/admin/listings/listing/seed-demo/").status_code, 403)
+
+        admin_client = APIClient()
+        admin_client.force_login(superuser)
+        self.assertEqual(admin_client.get("/admin/listings/listing/seed-demo/").status_code, 405)
+
+        changelist = admin_client.get("/admin/listings/listing/")
+        self.assertEqual(changelist.status_code, 200)
+        self.assertIn(b"seed-demo/", changelist.content)
+
+        seeded = admin_client.post("/admin/listings/listing/seed-demo/")
+        self.assertEqual(seeded.status_code, 302)
+        self.assertEqual(Listing.objects.count(), 14)
+        self.assertEqual(Booking.objects.count(), 13)
+
+        reset = admin_client.post("/admin/listings/listing/seed-demo/", {"reset": "1"})
+        self.assertEqual(reset.status_code, 302)
+        self.assertTrue(User.objects.filter(pk=superuser.pk).exists())
+        self.assertEqual(Listing.objects.count(), 14)
+        self.assertEqual(Booking.objects.count(), 13)
+

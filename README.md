@@ -51,11 +51,18 @@ Django ждёт готовности MySQL, применяет миграции 
 
 ```sh
 docker compose exec django python manage.py createsuperuser
+docker compose exec django python manage.py seed_demo
 docker compose exec django python manage.py check --database default
 docker compose exec django python manage.py showmigrations
 docker compose exec django python manage.py makemigrations --check --dry-run
 docker compose exec django python manage.py spectacular --validate --fail-on-warn
 ```
+
+Команда `seed_demo` идемпотентна (повторный запуск не создаёт дубликатов; флаг `--reset` пересоздаёт только демо-данные).
+Те же кнопки **Seed demo data** и **Reset demo data** доступны суперпользователю прямо на странице **Listings** в `/admin/`.
+Демо-аккаунты (пароль `DemoPass2026!`):
+- арендодатели: `anna.host@demo.rental-project.de`, `max.host@demo.rental-project.de`
+- арендаторы: `lisa.guest@demo.rental-project.de`, `tom.guest@demo.rental-project.de`
 
 После изменения кода пересоберите образ командой `docker compose up --build -d`.
 При запуске Django напрямую для локальной разработки можно указать

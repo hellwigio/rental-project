@@ -1,10 +1,16 @@
-from django.contrib import admin
+from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
+from django.http import HttpResponseNotAllowed
+from django.shortcuts import redirect
+from django.urls import path, reverse
 
+from .demo_data import DEMO_PASSWORD, seed_demo_data
 from .models import Listing, ListingView, SearchEvent
 
 
 @admin.register(Listing)
 class ListingAdmin(admin.ModelAdmin):
+    change_list_template = "admin/listings/listing/change_list.html"
     list_display = (
         "id",
         "title",
@@ -22,6 +28,36 @@ class ListingAdmin(admin.ModelAdmin):
     list_select_related = ("landlord",)
     readonly_fields = ("created_at", "updated_at")
     actions = ("mark_active", "mark_inactive")
+
+    def get_urls(self):
+        custom_urls = [
+            path(
+                "seed-demo/",
+                self.admin_site.admin_view(self.seed_demo_view),
+                name="listings_listing_seed_demo",
+            ),
+        ]
+        return custom_urls + super().get_urls()
+
+    def seed_demo_view(self, request):
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+        if not request.user.is_superuser:
+            raise PermissionDenied
+        reset = request.POST.get("reset") == "1"
+        created = seed_demo_data(reset=reset)
+        action = "Demo data reset and recreated" if reset else "Demo data seeded"
+        self.message_user(
+            request,
+            (
+                f"{action}: {created['users']} users, {created['listings']} listings, "
+                f"{created['bookings']} bookings, {created['reviews']} reviews, "
+                f"{created['views']} views, {created['searches']} searches "
+                f"(demo password: {DEMO_PASSWORD})."
+            ),
+            level=messages.SUCCESS,
+        )
+        return redirect(reverse("admin:listings_listing_changelist"))
 
     @admin.action(description="Publish selected listings")
     def mark_active(self, request, queryset):
