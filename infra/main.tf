@@ -38,6 +38,22 @@ variable "admin_ipv4" {
   }
 }
 
+variable "instance_profile_name" {
+  type        = string
+  default     = null
+  description = "IAM instance profile name for AWS SSM management."
+}
+
+variable "release_tag" {
+  type        = string
+  default     = "main"
+  description = "Git tag or branch deployed on initial server bootstrap."
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._-]+$", var.release_tag))
+    error_message = "Release tag may contain only letters, digits, dots, underscores, and hyphens."
+  }
+}
+
 data "aws_subnet" "app" {
   id = var.subnet_id
 }
@@ -84,7 +100,8 @@ resource "aws_instance" "app" {
   associate_public_ip_address = true
   vpc_security_group_ids      = [aws_security_group.app.id]
   key_name                    = var.key_name
-  user_data                   = templatefile("${path.module}/bootstrap.sh.tftpl", { domain = local.hostname })
+  iam_instance_profile        = var.instance_profile_name
+  user_data                   = templatefile("${path.module}/bootstrap.sh.tftpl", { domain = local.hostname, release_tag = var.release_tag })
   tags                        = { Name = "rental-project" }
   metadata_options {
     http_tokens = "required"
@@ -99,7 +116,7 @@ resource "aws_instance" "app" {
   }
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = [ami]
+    ignore_changes  = [ami, user_data]
   }
 }
 
@@ -112,8 +129,16 @@ resource "aws_eip_association" "app" {
   instance_id   = aws_instance.app.id
 }
 
+output "instance_id" {
+  value = aws_instance.app.id
+}
+
 output "public_ipv4" {
   value = aws_eip.app.public_ip
+}
+
+output "base_url" {
+  value = "https://${local.hostname}"
 }
 
 output "catalog_url" {

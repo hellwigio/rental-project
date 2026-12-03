@@ -4,8 +4,14 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=5 update
 apt-get -o Acquire::Retries=5 install -y docker.io docker-compose-v2 git caddy openssl
 systemctl enable --now docker
-git clone --branch main --single-branch https://github.com/hellwigio/rental-project.git /opt/rental-project
+git clone https://github.com/hellwigio/rental-project.git /opt/rental-project
 cd /opt/rental-project
+if git rev-parse --verify --quiet "refs/tags/${release_tag}" >/dev/null; then
+  git checkout --detach --force "refs/tags/${release_tag}"
+else
+  git checkout --force "${release_tag}"
+fi
+printf '%s\n' "${release_tag}" > /opt/rental-project/.deployed_ref
 umask 077
 cat > .env <<ENV
 DJANGO_SECRET_KEY=$(openssl rand -hex 48)
@@ -28,7 +34,6 @@ Wants=network-online.target
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/rental-project
-ExecStartPre=/usr/bin/git pull --ff-only origin main
 ExecStart=/usr/bin/docker compose up --build -d
 ExecStop=/usr/bin/docker compose stop
 TimeoutStartSec=900

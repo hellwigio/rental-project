@@ -3,11 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       account:
-        description: AWS account ID
-        required: true
-        type: string
-      approved_plan:
-        description: Leave empty to plan. To apply, enter the reviewed plan run ID.
+        description: AWS account ID (optional if AWS_ACCOUNT_ID variable is set)
         required: false
         type: string
 permissions:
@@ -17,8 +13,59 @@ concurrency:
   group: rental-infrastructure
   cancel-in-progress: false
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MYSQL_DATABASE: rental
+      MYSQL_USER: rental
+      MYSQL_PASSWORD: disposable-ci-password
+      MYSQL_ROOT_PASSWORD: disposable-ci-root
+      DJANGO_SECRET_KEY: disposable-ci-secret-key-at-least-32-bytes
+    steps:
+      - name: Enforce release tag ref
+        run: |
+          if [[ "${{ github.ref_type }}" != "tag" ]]; then
+            echo "::error::Deployment is restricted to Git tags. Select 'Use workflow from -> Tags' before running."
+            exit 1
+          fi
+          if [[ ! "$GITHUB_REF_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid release tag name: $GITHUB_REF_NAME"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - run: docker compose up --build -d
+      - name: Check HTTP, OpenAPI, and migrations
+        run: |
+          curl --retry 30 --retry-all-errors --retry-delay 2 -fsS http://localhost:8000/api/listings/
+          curl -fsS http://localhost:8000/api/schema/ >/dev/null
+          curl -fsS http://localhost:8000/api/docs/ >/dev/null
+          curl -fsS http://localhost:8000/admin/login/ >/dev/null
+          curl -fsS http://localhost:8000/static/admin/css/base.css >/dev/null
+          docker compose exec -T django python manage.py check --database default
+          docker compose exec -T django python manage.py makemigrations --check --dry-run
+          docker compose exec -T django python manage.py spectacular --validate --fail-on-warn
+      - name: Run tests against MySQL
+        run: |
+          docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'
+          GRANT ALL PRIVILEGES ON `test_rental`.* TO 'rental'@'%';
+          SQL
+          docker compose exec -T django python manage.py test
+      - if: failure()
+        run: docker compose logs
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.11.4
+      - name: Validate Terraform
+        working-directory: infra
+        run: |
+          terraform fmt -check
+          terraform init -backend=false -lockfile=readonly
+          terraform validate
+
   deploy:
-    if: github.ref == 'refs/heads/main'
+    needs: verify
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -26,48 +73,122 @@ jobs:
         working-directory: infra
     env:
       AWS_REGION: eu-north-1
-      ACCOUNT: ${{ inputs.account }}
-      PLAN_RUN: ${{ inputs.approved_plan }}
       TF_IN_AUTOMATION: 'true'
     steps:
       - uses: actions/checkout@v4
-      - name: Validate inputs
+      - name: Resolve AWS account
+        id: account
+        env:
+          INPUT_ACCOUNT: ${{ inputs.account }}
+          VAR_ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
         run: |
-          [[ "$ACCOUNT" =~ ^[0-9]{12}$ ]]
-          [[ -z "$PLAN_RUN" || "$PLAN_RUN" =~ ^[0-9]+$ ]]
+          account="${INPUT_ACCOUNT:-$VAR_ACCOUNT}"
+          if [[ ! "$account" =~ ^[0-9]{12}$ ]]; then
+            echo "::error::Provide a 12-digit AWS account ID via workflow input or repository variable AWS_ACCOUNT_ID."
+            exit 1
+          fi
+          echo "::add-mask::$account"
+          echo "id=$account" >> "$GITHUB_OUTPUT"
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::${{ inputs.account }}:role/rental-github-deploy
+          role-to-assume: arn:aws:iam::${{ steps.account.outputs.id }}:role/rental-github-deploy
           aws-region: eu-north-1
-          allowed-account-ids: ${{ inputs.account }}
+          allowed-account-ids: ${{ steps.account.outputs.id }}
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.11.4
           terraform_wrapper: false
-      - name: Initialize private state
+      - name: Apply Terraform infrastructure
         run: |
           aws cloudformation describe-stacks --stack-name rental-bootstrap > "$RUNNER_TEMP/stack.json"
-          bucket=$(jq -er '.Stacks[0].Outputs[]|select(.OutputKey=="StateBucket").OutputValue' "$RUNNER_TEMP/stack.json")
-          echo "BUCKET=$bucket" >> "$GITHUB_ENV"
-          printf 'terraform {\n backend "s3" {}\n}\n' > backend.tf
-          terraform init -input=false -lockfile=readonly -backend-config="bucket=$bucket" -backend-config=key=rental/terraform.tfstate -backend-config=region=eu-north-1 -backend-config=use_lockfile=true -backend-config=encrypt=true
-      - name: Prepare plan
-        if: inputs.approved_plan == ''
-        run: |
-          value() { jq -er --arg k "$1" '.Stacks[0].Parameters[]|select(.ParameterKey==$k).ParameterValue' "$RUNNER_TEMP/stack.json"; }
-          export TF_VAR_subnet_id="$(value Subnet)" TF_VAR_key_name="$(value KeyName)" TF_VAR_admin_ipv4="$(value AdminIPv4)"
+          output() { jq -er --arg k "$1" '.Stacks[0].Outputs[]|select(.OutputKey==$k).OutputValue' "$RUNNER_TEMP/stack.json"; }
+          param() { jq -er --arg k "$1" '.Stacks[0].Parameters[]|select(.ParameterKey==$k).ParameterValue' "$RUNNER_TEMP/stack.json"; }
+          bucket=$(output StateBucket)
+          profile=$(output InstanceProfileName)
+          export TF_VAR_subnet_id="$(param Subnet)"
+          export TF_VAR_key_name="$(param KeyName)"
+          export TF_VAR_admin_ipv4="$(param AdminIPv4)"
+          export TF_VAR_instance_profile_name="$profile"
+          export TF_VAR_release_tag="$GITHUB_REF_NAME"
           for v in "$TF_VAR_subnet_id" "$TF_VAR_admin_ipv4"; do echo "::add-mask::$v"; done
-          terraform plan -no-color -input=false -lock-timeout=2m -out="$RUNNER_TEMP/plan" > "$RUNNER_TEMP/plan.txt"
-          terraform show -json "$RUNNER_TEMP/plan" | jq -r '.resource_changes[]? | [.address,(.change.actions|join(","))] | @tsv' >> "$GITHUB_STEP_SUMMARY"
-          aws s3 cp "$RUNNER_TEMP/plan" "s3://$BUCKET/plans/$GITHUB_SHA/$GITHUB_RUN_ID" --only-show-errors
-          echo "Review the changes above. To apply this plan, use run ID $GITHUB_RUN_ID on the same commit." >> "$GITHUB_STEP_SUMMARY"
-      - name: Apply approved plan and verify HTTPS
-        if: inputs.approved_plan != ''
+          printf 'terraform {\n  backend "s3" {}\n}\n' > backend.tf
+          terraform init -input=false -lockfile=readonly -backend-config="bucket=$bucket" -backend-config=key=rental/terraform.tfstate -backend-config=region=eu-north-1 -backend-config=use_lockfile=true -backend-config=encrypt=true
+          terraform apply -auto-approve -input=false -lock-timeout=2m
+          {
+            echo "INSTANCE_ID=$(terraform output -raw instance_id)"
+            echo "BASE_URL=$(terraform output -raw base_url)"
+            echo "CATALOG_URL=$(terraform output -raw catalog_url)"
+          } >> "$GITHUB_ENV"
+      - name: Deploy release tag via AWS SSM
         run: |
-          aws s3 cp "s3://$BUCKET/plans/$GITHUB_SHA/$PLAN_RUN" "$RUNNER_TEMP/plan" --only-show-errors
-          admin=$(jq -er '.Stacks[0].Parameters[]|select(.ParameterKey=="AdminIPv4").ParameterValue' "$RUNNER_TEMP/stack.json")
-          echo "::add-mask::$admin"
-          terraform apply -input=false -lock-timeout=2m "$RUNNER_TEMP/plan"
-          url=$(terraform output -raw catalog_url)
-          curl --retry 75 --retry-all-errors --retry-delay 8 --max-time 10 -fsS "$url" | jq -e '.results | type == "array"'
-          echo "Catalog: $url" >> "$GITHUB_STEP_SUMMARY"
+          status=""
+          for _ in $(seq 1 40); do
+            status=$(aws ssm describe-instance-information \
+              --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
+              --query 'InstanceInformationList[0].PingStatus' \
+              --output text 2>/dev/null || true)
+            if [[ "$status" == "Online" ]]; then
+              break
+            fi
+            sleep 8
+          done
+          if [[ "$status" != "Online" ]]; then
+            echo "::error::SSM agent on $INSTANCE_ID is not online (status: ${status:-unknown})."
+            exit 1
+          fi
+          params=$(jq -nc --arg tag "$GITHUB_REF_NAME" '{
+            commands: [
+              "set -euo pipefail",
+              "if command -v cloud-init >/dev/null 2>&1; then cloud-init status --wait >/dev/null 2>&1 || true; fi",
+              "cd /opt/rental-project",
+              "git fetch --force --tags origin",
+              ("git checkout --detach --force " + ("refs/tags/" + $tag | @sh)),
+              ("printf \"%s\\n\" " + ($tag | @sh) + " > /opt/rental-project/.deployed_ref"),
+              "if grep -q \"ExecStartPre=\" /etc/systemd/system/rental.service 2>/dev/null; then sed -i \"/^ExecStartPre=/d\" /etc/systemd/system/rental.service && systemctl daemon-reload; fi",
+              "docker compose up --build -d"
+            ]
+          }')
+          cmd_id=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy release tag $GITHUB_REF_NAME" \
+            --timeout-seconds 900 \
+            --parameters "$params" \
+            --query 'Command.CommandId' \
+            --output text)
+          cmd_status="Pending"
+          for _ in $(seq 1 90); do
+            inv=$(aws ssm get-command-invocation --command-id "$cmd_id" --instance-id "$INSTANCE_ID" --output json 2>/dev/null || true)
+            if [[ -n "$inv" ]]; then
+              cmd_status=$(jq -r '.Status' <<<"$inv")
+              case "$cmd_status" in
+                Success)
+                  jq -r '.StandardOutputContent' <<<"$inv"
+                  break
+                  ;;
+                Cancelled|TimedOut|Failed|Cancelling)
+                  jq -r '.StandardOutputContent' <<<"$inv"
+                  jq -r '.StandardErrorContent' <<<"$inv" >&2
+                  exit 1
+                  ;;
+              esac
+            fi
+            sleep 10
+          done
+          if [[ "$cmd_status" != "Success" ]]; then
+            echo "::error::SSM deployment failed with status: $cmd_status"
+            exit 1
+          fi
+      - name: Verify live HTTPS endpoints
+        run: |
+          curl --retry 45 --retry-all-errors --retry-delay 5 --max-time 10 -fsS "$CATALOG_URL" | jq -e '.results | type == "array"'
+          for path in /api/docs/ /api/redoc/ /admin/login/ /static/admin/css/base.css; do
+            curl --retry 5 --retry-all-errors --retry-delay 2 --max-time 10 -fsS -o /dev/null "$BASE_URL$path"
+          done
+          {
+            echo "- Tag: \`$GITHUB_REF_NAME\` (\`${GITHUB_SHA::7}\`)"
+            echo "- Catalog: $CATALOG_URL"
+            echo "- Swagger UI: $BASE_URL/api/docs/"
+            echo "- ReDoc: $BASE_URL/api/redoc/"
+            echo "- Django Admin: $BASE_URL/admin/"
+          } >> "$GITHUB_STEP_SUMMARY"

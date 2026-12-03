@@ -148,27 +148,36 @@ terraform output -raw catalog_url
 ```
 
 Имя nip.io формируется из выделенного Elastic IP автоматически. Cloud-init установит Docker,
-Compose и Caddy, сгенерирует секреты на сервере и поднимет текущую версию
-ветки main. После завершения cloud-init проверьте HTTPS по catalog_url.
+Compose и Caddy, сгенерирует секреты на сервере и поднимет указанный `release_tag`
+(по умолчанию `main`). После завершения cloud-init проверьте HTTPS по `catalog_url`.
 Для диагностики подключитесь как ubuntu и выполните `cloud-init status --long`
 и `sudo journalctl -u rental -u caddy`. Данные MySQL размещаются на корневом
 EBS-диске. Terraform блокирует уничтожение EC2 через prevent_destroy.
-На новых инстансах `sudo systemctl restart rental` обновляет main через git pull --ff-only и пересобирает контейнеры. На ранее созданном инстансе со старым unit выполните в /opt/rental-project: `sudo git fetch origin main && sudo git switch main && sudo git merge --ff-only origin/main && sudo systemctl restart rental`.
 
-### Деплой кнопкой в GitHub Actions
+### Деплой релиза по тегу кнопкой в GitHub Actions
 
-В авторизованном AWS CloudShell один раз запустите
-`bash deploy/bootstrap.sh SUBNET_ID KEY_NAME ADMIN_IPV4` из клона репозитория.
-CloudFormation создаст стек rental-bootstrap, приватный версионируемый бакет
-и роль rental-github-deploy для ветки main. Если GitHub OIDC уже подключён
-к аккаунту, скрипт использует существующего провайдера. Параметры сети
-хранятся в стеке AWS. Бакет сохраняется при удалении стека.
+1. Один раз в авторизованном AWS CloudShell запустите из клона репозитория:
+   `bash deploy/bootstrap.sh SUBNET_ID KEY_NAME ADMIN_IPV4`.
+   CloudFormation создаст/обновит стек `rental-bootstrap`: приватный S3-бакет для state,
+   IAM-профиль EC2 для AWS SSM (`rental-ec2-ssm`) и OIDC-роль `rental-github-deploy`
+   с доступом только при запуске с Git-тегов (`refs/tags/*`).
+2. (Опционально) В GitHub → `Settings → Secrets and variables → Actions → Variables`
+   добавьте переменную `AWS_ACCOUNT_ID` (12 цифр вашего AWS-аккаунта), чтобы не
+   вводить номер при каждом запуске.
+3. Создайте и отправьте тег нужной версии:
+   ```sh
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+4. В GitHub перейдите в **Actions → Deploy rental to AWS → Run workflow**, в выпадающем
+   списке **Use workflow from** выберите **Tags → v1.0.0** и нажмите **Run workflow**.
 
-В Actions → Deploy rental to AWS → Run workflow выберите main и введите
-номер AWS-аккаунта. Первый запуск выводит список изменений и сохраняет
-план приватно в S3 на два дня. Проверьте ресурсы в сводке запуска. Для
-применения повторно нажмите Run workflow и введите номер первого запуска
-в approved_plan. Применяется тот же файл плана для того же коммита.
-После проверки HTTPS в сводке появится URL каталога. Выберите один способ
-управления инфраструктурой: при существующем локальном state сначала
+Workflow сам:
+- прогонит тесты на MySQL 8.4, `spectacular --validate` и валидацию Terraform;
+- автоматически применит Terraform (создаст EC2 на первом запуске или оставит существующий сервер);
+- через AWS SSM переключит `/opt/rental-project` на выбранный тег, пересоберёт контейнер и применит миграции без входа по SSH;
+- проверит живые HTTPS-эндпоинты и выведет ссылки на Catalog, Swagger UI, ReDoc и Django Admin в сводке запуска.
+
+Для отката достаточно снова запустить workflow на предыдущем теге (например `v0.9.0`).
+Выберите один способ управления инфраструктурой: при существующем локальном state сначала
 мигрируйте его в S3, чтобы избежать дублирования ресурсов.
