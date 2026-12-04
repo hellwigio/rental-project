@@ -4,6 +4,7 @@ from io import StringIO
 from unittest.mock import patch
 
 from django.contrib.auth.models import Group
+from django.core.cache import cache
 from django.core.management import call_command
 from rest_framework.test import APIClient, APITestCase
 
@@ -23,7 +24,11 @@ def create_user(email, name="User", password="Strong-demo-password-210!", landlo
 
 class AuthAndProfileTests(APITestCase):
     def setUp(self):
+        cache.clear()
         self.password = "Strong-demo-password-210!"
+
+    def tearDown(self):
+        cache.clear()
 
     def test_register_validations_and_email_normalization(self):
         payload = {"name": "Alice", "email": "Alice@Example.COM", "password": self.password}
@@ -117,6 +122,99 @@ class AuthAndProfileTests(APITestCase):
 
         reuse_logged_out = self.client.post("/api/users/token/refresh/", {"refresh": new_refresh}, format="json")
         self.assertEqual(reuse_logged_out.status_code, 401)
+
+    def test_profile_update_and_password_change(self):
+        user = create_user("profile@example.com", name="Old Name", password=self.password)
+        login = self.client.post(
+            "/api/users/login/",
+            {"email": "profile@example.com", "password": self.password},
+            format="json",
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}")
+
+        updated = self.client.patch(
+            "/api/users/me/",
+            {"name": "New Name", "email": "hack@example.com"},
+            format="json",
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.data["name"], "New Name")
+        self.assertEqual(updated.data["email"], "profile@example.com")
+
+        self.assertEqual(self.client.patch("/api/users/me/", {"name": "   "}, format="json").status_code, 400)
+
+        self.assertEqual(
+            self.client.post(
+                "/api/users/me/password/",
+                {"old_password": "wrong-password", "new_password": "Even-Stronger-Password-999!"},
+                format="json",
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/users/me/password/",
+                {"old_password": self.password, "new_password": "123"},
+                format="json",
+            ).status_code,
+            400,
+        )
+        changed = self.client.post(
+            "/api/users/me/password/",
+            {"old_password": self.password, "new_password": "Even-Stronger-Password-999!"},
+            format="json",
+        )
+        self.assertEqual(changed.status_code, 204)
+
+        self.assertEqual(
+            self.client.post("/api/users/token/refresh/", {"refresh": login.data["refresh"]}, format="json").status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/users/login/",
+                {"email": user.email, "password": self.password},
+                format="json",
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/users/login/",
+                {"email": user.email, "password": "Even-Stronger-Password-999!"},
+                format="json",
+            ).status_code,
+            200,
+        )
+
+    def test_throttling_on_register_and_login(self):
+        for i in range(5):
+            res = self.client.post(
+                "/api/users/register/",
+                {"name": "Spam", "email": f"spam{i}@example.com", "password": self.password},
+                format="json",
+            )
+            self.assertEqual(res.status_code, 201)
+        throttled_register = self.client.post(
+            "/api/users/register/",
+            {"name": "Spam", "email": "spam5@example.com", "password": self.password},
+            format="json",
+        )
+        self.assertEqual(throttled_register.status_code, 429)
+
+        for _ in range(10):
+            res = self.client.post(
+                "/api/users/login/",
+                {"email": "spam0@example.com", "password": "wrong-password"},
+                format="json",
+            )
+            self.assertEqual(res.status_code, 401)
+        throttled_login = self.client.post(
+            "/api/users/login/",
+            {"email": "spam0@example.com", "password": "wrong-password"},
+            format="json",
+        )
+        self.assertEqual(throttled_login.status_code, 429)
 
 
 class ListingCatalogTests(APITestCase):
@@ -318,6 +416,83 @@ class ListingCatalogTests(APITestCase):
             [item["id"] for item in by_rating_asc.data["results"]],
             [self.munich.pk, self.berlin.pk, self.hamburg.pk],
         )
+
+    def test_description_max_length_and_hiding_auto_rejects_pending(self):
+        self.client.force_authenticate(self.landlord1)
+        too_long = self.client.post(
+            "/api/listings/",
+            {
+                "title": "Long",
+                "description": "x" * 5001,
+                "city": "Berlin",
+                "nightly_price": "100.00",
+                "rooms": 1,
+                "housing_type": "studio",
+            },
+            format="json",
+        )
+        self.assertEqual(too_long.status_code, 400)
+
+        pending = Booking.objects.create(
+            listing=self.berlin,
+            renter=self.renter,
+            start_date=date(2030, 5, 1),
+            end_date=date(2030, 5, 4),
+            total_price=Decimal("360.00"),
+            status=Booking.Status.PENDING,
+        )
+        confirmed = Booking.objects.create(
+            listing=self.berlin,
+            renter=self.renter,
+            start_date=date(2030, 6, 1),
+            end_date=date(2030, 6, 4),
+            total_price=Decimal("360.00"),
+            status=Booking.Status.CONFIRMED,
+        )
+        hidden_res = self.client.patch(f"/api/listings/{self.berlin.pk}/", {"is_active": False}, format="json")
+        self.assertEqual(hidden_res.status_code, 200)
+        pending.refresh_from_db()
+        confirmed.refresh_from_db()
+        self.assertEqual(pending.status, Booking.Status.REJECTED)
+        self.assertEqual(confirmed.status, Booking.Status.CONFIRMED)
+
+        hidden_pending = Booking.objects.create(
+            listing=self.hidden,
+            renter=self.renter,
+            start_date=date(2030, 7, 1),
+            end_date=date(2030, 7, 3),
+            total_price=Decimal("180.00"),
+            status=Booking.Status.PENDING,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/bookings/{hidden_pending.pk}/status/",
+                {"status": "confirmed"},
+                format="json",
+            ).status_code,
+            400,
+        )
+
+        # Admin bulk hide action also auto-rejects pending bookings
+        pending_munich = Booking.objects.create(
+            listing=self.munich,
+            renter=self.renter,
+            start_date=date(2030, 8, 1),
+            end_date=date(2030, 8, 3),
+            total_price=Decimal("120.00"),
+            status=Booking.Status.PENDING,
+        )
+        superuser = User.objects.create_superuser("ladmin@example.com", name="Admin", password="Strong-demo-password-210!")
+        admin_client = APIClient()
+        admin_client.force_login(superuser)
+        admin_client.post(
+            "/admin/listings/listing/",
+            {"action": "mark_inactive", "_selected_action": [str(self.munich.pk)]},
+        )
+        self.munich.refresh_from_db()
+        pending_munich.refresh_from_db()
+        self.assertFalse(self.munich.is_active)
+        self.assertEqual(pending_munich.status, Booking.Status.REJECTED)
 
 
 class BookingAndAnalyticsTests(APITestCase):
@@ -556,6 +731,102 @@ class BookingAndAnalyticsTests(APITestCase):
         self.client.force_authenticate(self.renter)
         self.assertEqual(self.client.get("/api/bookings/analytics/").status_code, 403)
 
+    def test_pending_bookings_allow_multiple_guests_and_auto_reject_on_confirm(self):
+        renter2 = create_user("guest2@example.com", name="Guest2")
+        today = date(2030, 5, 1)
+        payload = {"listing": self.listing1.pk, "start_date": "2030-05-10", "end_date": "2030-05-13"}
+        with patch("django.utils.timezone.localdate", return_value=today):
+            self.client.force_authenticate(self.renter)
+            first = self.client.post("/api/bookings/", payload, format="json")
+            self.assertEqual(first.status_code, 201)
+
+            # Same guest cannot stack overlapping pending requests
+            dup = self.client.post("/api/bookings/", payload, format="json")
+            self.assertEqual(dup.status_code, 400)
+
+            # Second guest can still apply for overlapping dates
+            self.client.force_authenticate(renter2)
+            second = self.client.post(
+                "/api/bookings/",
+                {"listing": self.listing1.pk, "start_date": "2030-05-11", "end_date": "2030-05-14"},
+                format="json",
+            )
+            self.assertEqual(second.status_code, 201)
+
+            # Confirming first auto-rejects competing pending booking
+            self.client.force_authenticate(self.landlord1)
+            confirmed = self.client.patch(
+                f"/api/bookings/{first.data['id']}/status/",
+                {"status": "confirmed"},
+                format="json",
+            )
+            self.assertEqual(confirmed.status_code, 200)
+            self.assertEqual(Booking.objects.get(pk=second.data["id"]).status, Booking.Status.REJECTED)
+
+    def test_stay_duration_advance_limits_and_confirmation_after_arrival(self):
+        today = date(2030, 5, 1)
+        self.client.force_authenticate(self.renter)
+        with patch("django.utils.timezone.localdate", return_value=today):
+            # 31 nights rejected, 30 nights accepted
+            self.assertEqual(
+                self.client.post(
+                    "/api/bookings/",
+                    {"listing": self.listing1.pk, "start_date": today, "end_date": today + timedelta(days=31)},
+                    format="json",
+                ).status_code,
+                400,
+            )
+            ok_30 = self.client.post(
+                "/api/bookings/",
+                {"listing": self.listing1.pk, "start_date": today, "end_date": today + timedelta(days=30)},
+                format="json",
+            )
+            self.assertEqual(ok_30.status_code, 201)
+
+            # Extending > 365 days ahead rejected, boundary 365 accepted
+            self.assertEqual(
+                self.client.post(
+                    "/api/bookings/",
+                    {
+                        "listing": self.listing1.pk,
+                        "start_date": today + timedelta(days=360),
+                        "end_date": today + timedelta(days=366),
+                    },
+                    format="json",
+                ).status_code,
+                400,
+            )
+            ok_365 = self.client.post(
+                "/api/bookings/",
+                {
+                    "listing": self.listing1.pk,
+                    "start_date": today + timedelta(days=360),
+                    "end_date": today + timedelta(days=365),
+                },
+                format="json",
+            )
+            self.assertEqual(ok_365.status_code, 201)
+
+        # Cannot confirm pending booking after start_date, but can reject it
+        self.client.force_authenticate(self.landlord1)
+        with patch("django.utils.timezone.localdate", return_value=today + timedelta(days=1)):
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/bookings/{ok_30.data['id']}/status/",
+                    {"status": "confirmed"},
+                    format="json",
+                ).status_code,
+                400,
+            )
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/bookings/{ok_30.data['id']}/status/",
+                    {"status": "rejected"},
+                    format="json",
+                ).status_code,
+                200,
+            )
+
 
 class ReviewTests(APITestCase):
     def test_review_filtering_hiding_and_rating_bounds(self):
@@ -611,6 +882,63 @@ class ReviewTests(APITestCase):
         listing1.save(update_fields=["is_active"])
         after_hide = self.client.get("/api/reviews/")
         self.assertEqual(after_hide.data["count"], 1)
+
+    def test_review_comment_max_length_and_30_day_window(self):
+        host = create_user("rhost2@example.com", landlord=True)
+        guest = create_user("rguest2@example.com")
+        listing = Listing.objects.create(
+            landlord=host,
+            title="Window Flat",
+            description="Desc",
+            city="Berlin",
+            nightly_price=Decimal("80.00"),
+            rooms=1,
+            housing_type=Listing.HousingType.STUDIO,
+        )
+        end = date(2030, 3, 5)
+        b_ok = Booking.objects.create(
+            listing=listing,
+            renter=guest,
+            start_date=date(2030, 3, 1),
+            end_date=end,
+            total_price=Decimal("320.00"),
+            status=Booking.Status.CHECKED_IN,
+        )
+        b_expired = Booking.objects.create(
+            listing=listing,
+            renter=guest,
+            start_date=date(2030, 1, 1),
+            end_date=date(2030, 1, 5),
+            total_price=Decimal("320.00"),
+            status=Booking.Status.CHECKED_IN,
+        )
+
+        self.client.force_authenticate(guest)
+        with patch("django.utils.timezone.localdate", return_value=end + timedelta(days=30)):
+            too_long = self.client.post(
+                "/api/reviews/",
+                {"booking": b_ok.pk, "rating": 5, "comment": "x" * 2001},
+                format="json",
+            )
+            self.assertEqual(too_long.status_code, 400)
+            self.assertEqual(
+                self.client.post(
+                    "/api/reviews/",
+                    {"booking": b_ok.pk, "rating": 5, "comment": "On day 30"},
+                    format="json",
+                ).status_code,
+                201,
+            )
+
+        with patch("django.utils.timezone.localdate", return_value=date(2030, 1, 5) + timedelta(days=31)):
+            self.assertEqual(
+                self.client.post(
+                    "/api/reviews/",
+                    {"booking": b_expired.pk, "rating": 4, "comment": "Too late"},
+                    format="json",
+                ).status_code,
+                400,
+            )
 
 
 class DocsAndAdminTests(APITestCase):

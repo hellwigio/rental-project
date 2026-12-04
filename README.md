@@ -13,11 +13,11 @@ Backend-сервис для аренды жилья в Германии: кат�
 
 ## Ключевые особенности
 
-- **Service Layer и конкурентность**: логика бронирований и отзывов вынесена в сервисный слой ([apps/bookings/services.py](apps/bookings/services.py), [apps/reviews/services.py](apps/reviews/services.py)). Создание бронирования блокирует строку объявления через `select_for_update()` внутри транзакции, исключая двойное бронирование пересекающихся дат.
-- **Фиксация стоимости**: `total_price` (`nightly_price * количество_ночей`) рассчитывается и сохраняется в момент бронирования, поэтому дальнейшие изменения цены объявления не затрагивают историю заказов.
+- **Service Layer и конкурентность**: логика бронирований и отзывов вынесена в сервисный слой ([apps/bookings/services.py](apps/bookings/services.py), [apps/reviews/services.py](apps/reviews/services.py)). Подтверждение бронирования (`pending → confirmed`) выполняется под блокировкой строки `Listing` (`select_for_update()`): `pending`-заявки не блокируют календарь другим гостям, а при подтверждении одной заявки конкурирующие пересекающиеся `pending` автоматически переводятся в `rejected`.
+- **Фиксация стоимости и лимиты**: `total_price` (`nightly_price * количество_ночей`) рассчитывается и сохраняется в момент бронирования; длительность проживания ограничена 30 ночами, горизонт бронирования — 365 днями, а окно публикации отзыва — 30 днями после выезда.
 - **Календарная модель без cron**: даты проверяются как полуоткрытый интервал `[start_date, end_date)` (выезд и следующий заезд в один день совместимы). Завершённость поездки (`completed`) определяется динамически по `status == checked_in` и `end_date <= today`.
-- **Роли и права доступа**: при регистрации пользователь получает группу `renter` и может дополнительно подключить `landlord` (`POST /api/users/landlord/`), сохраняя возможность снимать чужое жильё. Объектные права проверяются через `IsListingOwnerOrReadOnly` и `IsLandlord`.
-- **Защита целостности данных**: связи `Booking` и `Review` защищены через `on_delete=PROTECT` и ограничения `CheckConstraint` в БД; объявления с историей скрываются флагом `is_active=false`.
+- **Роли, профиль и throttling**: при регистрации пользователь получает группу `renter` и может подключить `landlord` (`POST /api/users/landlord/`), сохраняя возможность снимать жильё; доступны редактирование профиля (`PATCH /api/users/me/`), смена пароля с отзывом токенов (`POST /api/users/me/password/`) и rate limiting (`ScopedRateThrottle`) на регистрацию/логин/обновление токена.
+- **Защита целостности данных**: связи `Booking` и `Review` защищены через `on_delete=PROTECT` и ограничения `CheckConstraint` в БД (`Listing.description` ≤ 5000, `Review.comment` ≤ 2000). При скрытии объявления (`is_active=false`) открытые `pending`-заявки автоматически отклоняются, а подтверждённые брони сохраняются.
 - **Метрики каталога и трекинг**: `views_count`, `reviews_count` и `average_rating` считаются коррелированными подзапросами (`Subquery`) без N+1 и искажения агрегатов. Поисковые запросы и просмотры карточек сохраняются для топа `/api/listings/popular/`.
 
 ## Быстрый старт
@@ -64,21 +64,22 @@ make seed         # python manage.py seed_demo (или make seed-reset)
 
 | Маршрут после `/api/` | Действие |
 | --- | --- |
-| `POST users/register/` | Регистрация (`name`, `email`, `password`) |
-| `POST users/login/` | Вход по `email`/`password`, выдача `access` и `refresh` |
-| `POST users/token/refresh/` | Ротация `refresh` и выдача новой пары токенов |
+| `POST users/register/` | Регистрация (`name`, `email`, `password`; limit `5/min`) |
+| `POST users/login/` | Вход по `email`/`password`, выдача `access` и `refresh` (limit `10/min`) |
+| `POST users/token/refresh/` | Ротация `refresh` и выдача новой пары токенов (limit `20/min`) |
 | `POST users/logout/` | Отзыв собственного `refresh` в blacklist (`{"refresh": "..."}`) |
-| `GET users/me/` | Профиль текущего пользователя и его роли (`groups`) |
+| `GET, PATCH users/me/` | Просмотр профиля (`groups`) и обновление `name` |
+| `POST users/me/password/` | Смена пароля (`old_password`, `new_password`) с отзывом активных refresh-токенов |
 | `POST users/landlord/` | Подключить роль арендодателя (`landlord`) |
 | `GET, POST listings/` | Публичный каталог (`average_rating`, `reviews_count`, `views_count`) и создание объявления |
-| `GET, PUT, PATCH, DELETE listings/{id}/` | Просмотр, редактирование или удаление владельцем; скрытие через `is_active=false` |
+| `GET, PUT, PATCH, DELETE listings/{id}/` | Просмотр, редактирование или удаление владельцем; скрытие (`is_active=false`) автоматически отклоняет `pending`-заявки |
 | `GET listings/mine/` | Все свои объявления, включая скрытые |
 | `GET listings/popular/` | Топ-20 наиболее частых поисковых запросов |
-| `GET, POST bookings/` | Список своих броней/заявок и создание брони (`listing`, `start_date`, `end_date`) |
+| `GET, POST bookings/` | Список своих броней/заявок и создание `pending`-брони (до 30 ночей, не далее 365 дней) |
 | `GET bookings/{id}/` | Детали брони для арендатора или владельца (включая `total_price`) |
-| `PATCH bookings/{id}/status/` | Смена статуса: владелец (`confirmed`, `rejected`, `checked_in`), арендатор (`cancelled` не позднее чем за 2 дня до заезда) |
+| `PATCH bookings/{id}/status/` | Смена статуса: владелец (`confirmed` до дня заезда с автоотклонением конкурирующих `pending`, `rejected`, `checked_in`, `cancelled` для `confirmed` до дня заезда), арендатор (`cancelled` не позднее чем за 2 дня до заезда) |
 | `GET bookings/analytics/` | Финансовая и операционная аналитика арендодателя (`financials`, `bookings`, `listings`) |
-| `GET, POST reviews/` | Отзывы (фильтр `booking__listing`) и публикация отзыва (`booking`, `rating`, `comment`) после завершённого проживания |
+| `GET, POST reviews/` | Отзывы (фильтр `booking__listing`) и публикация отзыва в течение 30 дней после выезда (`booking`, `rating`, `comment`) |
 
 Пример поиска: `GET /api/listings/?city=Berlin&min_rooms=2&max_price=120&search=park&ordering=-rating`.
 Поддерживаются фильтры `city`, `district`, `housing_type`, `min_price`, `max_price`, `min_rooms`, `max_rooms`, `search`, сортировка по `nightly_price`, `created_at`, `views`, `reviews`, `rating` (префикс `-` задаёт убывание, объявления без оценок идут в конце списка) и фильтр броней `?period=active|completed`.
@@ -92,7 +93,7 @@ make check        # check, makemigrations --check, spectacular --validate
 make test         # python manage.py test
 ```
 
-В `tests/test_rental.py` и `tests/test_api.py` покрыты JWT-поток с ротацией/blacklist, права доступа, фильтрация и сортировка каталога, регрессия метрик при просмотрах, жизненный цикл броней и инвариант `total_price`, изоляция аналитики, идемпотентность `seed_demo`, админка, OpenAPI-схема и многопоточный тест гонки бронирования на MySQL (`ConcurrentBooking`).
+В `tests/test_rental.py` и `tests/test_api.py` покрыты JWT-поток с ротацией/blacklist, смена профиля и пароля, throttling (`429`), права доступа, лимиты полей, фильтрация и сортировка каталога, регрессия метрик при просмотрах, жизненный цикл броней (неблокирующие `pending`, лимиты 30/365 дней, автоотклонение при подтверждении и скрытии, отмена владельцем), окно отзыва 30 дней, изоляция аналитики, идемпотентность `seed_demo`, админка, OpenAPI-схема и многопоточный тест гонки подтверждения брони на MySQL (`ConcurrentBooking`).
 
 Workflow [.github/workflows/compose.yml](.github/workflows/compose.yml) на каждый push и PR поднимает чистый Compose-стек с MySQL 8.4, проверяет миграции, OpenAPI-схему, доступность `/api/docs/` и `/admin/login/`, прогоняет все тесты, проверяет сохранность данных после перезапуска контейнеров и валидирует Terraform.
 

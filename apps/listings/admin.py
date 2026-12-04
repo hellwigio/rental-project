@@ -1,8 +1,12 @@
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.http import HttpResponseNotAllowed
 from django.shortcuts import redirect
 from django.urls import path, reverse
+from django.utils import timezone
+
+from apps.bookings.models import Booking
 
 from .demo_data import DEMO_PASSWORD, seed_demo_data
 from .models import Listing, ListingView, SearchEvent
@@ -65,7 +69,13 @@ class ListingAdmin(admin.ModelAdmin):
 
     @admin.action(description="Hide selected listings")
     def mark_inactive(self, request, queryset):
-        queryset.update(is_active=False)
+        with transaction.atomic():
+            listing_ids = list(queryset.select_for_update().values_list("pk", flat=True))
+            Listing.objects.filter(pk__in=listing_ids).update(is_active=False, updated_at=timezone.now())
+            Booking.objects.filter(
+                listing_id__in=listing_ids,
+                status=Booking.Status.PENDING,
+            ).update(status=Booking.Status.REJECTED, updated_at=timezone.now())
 
 
 @admin.register(SearchEvent)

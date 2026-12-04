@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.core.validators import MaxLengthValidator
 from django.db import models
 
 
@@ -16,7 +17,7 @@ class Listing(models.Model):
         related_name="listings",
     )
     title = models.CharField(max_length=200)
-    description = models.TextField()
+    description = models.TextField(max_length=5000, validators=[MaxLengthValidator(5000)])
     city = models.CharField(max_length=120)
     district = models.CharField(max_length=120, blank=True)
     nightly_price = models.DecimalField(max_digits=10, decimal_places=2)

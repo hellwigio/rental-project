@@ -1,19 +1,28 @@
 from django.contrib.auth.models import Group
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
+from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
-from .serializers import LogoutSerializer, Registration, UserProfileSerializer
+from .serializers import (
+    LogoutSerializer,
+    PasswordChangeSerializer,
+    ProfileUpdateSerializer,
+    Registration,
+    UserProfileSerializer,
+)
 
 
 class Register(APIView):
     permission_classes = [AllowAny]
+    throttle_scope = "register"
 
     @extend_schema(request=Registration, responses={201: Registration}, tags=["Users"])
     def post(self, request):
@@ -28,12 +37,12 @@ class Register(APIView):
 
 @extend_schema(tags=["Users"])
 class Login(TokenObtainPairView):
-    pass
+    throttle_scope = "login"
 
 
 @extend_schema(tags=["Users"])
 class RefreshTokenView(TokenRefreshView):
-    pass
+    throttle_scope = "token_refresh"
 
 
 class Logout(APIView):
@@ -55,6 +64,30 @@ class Me(APIView):
     @extend_schema(responses=UserProfileSerializer, tags=["Users"])
     def get(self, request):
         return Response(UserProfileSerializer(request.user).data)
+
+    @extend_schema(request=ProfileUpdateSerializer, responses=UserProfileSerializer, tags=["Users"])
+    def patch(self, request):
+        serializer = ProfileUpdateSerializer(request.user, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(UserProfileSerializer(request.user).data)
+
+
+class ChangePassword(APIView):
+    @extend_schema(request=PasswordChangeSerializer, responses={204: None}, tags=["Users"])
+    @transaction.atomic
+    def post(self, request):
+        serializer = PasswordChangeSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        user = request.user
+        user.set_password(serializer.validated_data["new_password"])
+        user.save(update_fields=["password"])
+        live_tokens = OutstandingToken.objects.filter(user=user, expires_at__gt=timezone.now())
+        BlacklistedToken.objects.bulk_create(
+            [BlacklistedToken(token=token) for token in live_tokens],
+            ignore_conflicts=True,
+        )
+        return Response(status=204)
 
 
 class BecomeLandlord(APIView):

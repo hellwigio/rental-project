@@ -8,5 +8,6 @@ urlpatterns = [
     path("token/refresh/", views.RefreshTokenView.as_view(), name="token-refresh"),
     path("logout/", views.Logout.as_view(), name="user-logout"),
     path("me/", views.Me.as_view(), name="user-me"),
+    path("me/password/", views.ChangePassword.as_view(), name="user-change-password"),
     path("landlord/", views.BecomeLandlord.as_view(), name="user-become-landlord"),
 ]

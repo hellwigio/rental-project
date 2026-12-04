@@ -1,6 +1,8 @@
+from django.db import transaction
 from django.db.models import Avg, Count, F, FloatField, IntegerField, OuterRef, Q, Subquery, Value
 from django.db.models.deletion import ProtectedError
 from django.db.models.functions import Coalesce, Round
+from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import filters, viewsets
@@ -9,6 +11,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from apps.bookings.models import Booking
 from apps.reviews.models import Review
 
 from . import repositories
@@ -123,6 +126,17 @@ class Listings(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(landlord=self.request.user)
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        locked = Listing.objects.select_for_update().get(pk=serializer.instance.pk)
+        was_active = locked.is_active
+        listing = serializer.save()
+        if was_active and not listing.is_active:
+            Booking.objects.filter(
+                listing=listing,
+                status=Booking.Status.PENDING,
+            ).update(status=Booking.Status.REJECTED, updated_at=timezone.now())
 
     @extend_schema(responses=ListingSerializer(many=True), tags=["Listings"])
     @action(detail=False, methods=["get"], permission_classes=[IsAuthenticated])
