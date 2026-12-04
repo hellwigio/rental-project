@@ -1,189 +1,129 @@
 # Rental Project
 
-Backend для аренды жилья в Германии. Django REST Framework, SimpleJWT, drf-spectacular (OpenAPI / Swagger), Django Admin, MySQL и Docker Compose.
+Backend-сервис для аренды жилья в Германии: каталог объявлений с фильтрацией и рейтингами, транзакционное бронирование с защитой от пересечений дат, отзывы о завершённых поездках и аналитика для арендодателей.
 
-## Схема данных
+## Стек технологий
 
-| Django-приложение | Таблица | Данные |
-| --- | --- | --- |
-| `apps/users` | `users_user` | Уникальный email для входа, имя, хеш пароля и служебные поля Django Auth. |
-| `apps/listings` | `listings_listing`, `listings_listingview`, `listings_searchevent` | Объявления (владелец, адрес, тип жилья, комнаты, цена за ночь в EUR, активность), а также просмотры карточек и поисковые запросы. |
-| `apps/bookings` | `bookings_booking` | Объявление, арендатор, даты заезда и выезда, зафиксированная итоговая стоимость (`total_price`), статус и даты создания и изменения. |
-| `apps/reviews` | `reviews_review` | Бронирование, оценка 1–5, комментарий и дата создания. Автор и объявление определяются через бронь. |
+- **Backend**: Python 3.12, Django 5.2, Django REST Framework
+- **Аутентификация**: `djangorestframework-simplejwt` (access 30 мин, ротация refresh-токенов и blacklist)
+- **Документация API**: `drf-spectacular` (OpenAPI 3.0, Swagger UI, ReDoc)
+- **База данных и фильтрация**: MySQL 8.4, `django-filter`
+- **Статика и WSGI**: Gunicorn, WhiteNoise
+- **Инфраструктура и CI/CD**: Docker Compose, GitHub Actions, Terraform, AWS (EC2, OIDC, SSM, S3) и Caddy (HTTPS на `nip.io`)
 
-У пользователя может быть несколько объявлений и бронирований. У объявления
-может быть несколько бронирований, а у бронирования — не больше одного отзыва.
-Группы `renter` и `landlord` хранятся в `auth_group`, а членство — в
-`users_user_groups`. Начальная миграция создаёт обе группы. Пользователь может
-состоять в обеих группах. При создании через `create_user()` он получает группу
-`renter`.
-Даты хранятся как календарные дни. Дата выезда исключается из интервала
-`[start_date, end_date)`, поэтому выезд и следующий заезд могут быть в один день.
-На момент бронирования в `total_price` фиксируется сумма `nightly_price * количество_ночей`,
-поэтому последующее изменение цены объявления не переписывает историю броней.
-Схема проверяет порядок дат, положительную цену и `total_price`, количество комнат и диапазон
-оценок. Индексы покрывают сортировку активных объявлений по цене и дате создания,
-поиск броней объявления по датам и выборку броней арендатора по дате выезда.
+## Ключевые особенности
 
-История бронирований и отзывов защищена внешними ключами (`PROTECT`). Объявление без броней
-можно удалить. Для объявления с историей предусмотрено скрытие через `is_active`.
+- **Service Layer и конкурентность**: логика бронирований и отзывов вынесена в сервисный слой ([apps/bookings/services.py](apps/bookings/services.py), [apps/reviews/services.py](apps/reviews/services.py)). Создание бронирования блокирует строку объявления через `select_for_update()` внутри транзакции, исключая двойное бронирование пересекающихся дат.
+- **Фиксация стоимости**: `total_price` (`nightly_price * количество_ночей`) рассчитывается и сохраняется в момент бронирования, поэтому дальнейшие изменения цены объявления не затрагивают историю заказов.
+- **Календарная модель без cron**: даты проверяются как полуоткрытый интервал `[start_date, end_date)` (выезд и следующий заезд в один день совместимы). Завершённость поездки (`completed`) определяется динамически по `status == checked_in` и `end_date <= today`.
+- **Роли и права доступа**: при регистрации пользователь получает группу `renter` и может дополнительно подключить `landlord` (`POST /api/users/landlord/`), сохраняя возможность снимать чужое жильё. Объектные права проверяются через `IsListingOwnerOrReadOnly` и `IsLandlord`.
+- **Защита целостности данных**: связи `Booking` и `Review` защищены через `on_delete=PROTECT` и ограничения `CheckConstraint` в БД; объявления с историей скрываются флагом `is_active=false`.
+- **Метрики каталога и трекинг**: `views_count`, `reviews_count` и `average_rating` считаются коррелированными подзапросами (`Subquery`) без N+1 и искажения агрегатов. Поисковые запросы и просмотры карточек сохраняются для топа `/api/listings/popular/`.
 
-## Компоненты
+## Быстрый старт
 
-1. Поднять отдельные сервисы `db` и `django` через Docker Compose. Данные MySQL
-   сохраняются в томе `mysql_data`. Порт базы доступен только внутри сети Compose.
-2. Статика Django Admin собирается при сборке образа и отдаётся через `WhiteNoise`.
-3. Применить миграции к чистой базе и проверить связность, ограничения схемы и OpenAPI-спецификацию.
-
-## Запуск
-
-Скопируйте шаблон командой `cp .env.example .env` и заполните в `.env`
-`DJANGO_SECRET_KEY`, `MYSQL_PASSWORD` и `MYSQL_ROOT_PASSWORD` локальными значениями.
-Затем запустите из корня проекта:
+Скопируйте шаблон переменных окружения и задайте локальные пароли и секретный ключ:
 
 ```sh
-docker compose up --build -d
-docker compose logs -f django
+cp .env.example .env
 ```
 
-Django ждёт готовности MySQL, применяет миграции и запускает Gunicorn
-на `127.0.0.1:8000`. Создать суперпользователя для Django Admin и проверить окружение:
+Запустите контейнеры MySQL и Django (миграции применяются автоматически, приложение слушает `127.0.0.1:8000`):
 
 ```sh
-docker compose exec django python manage.py createsuperuser
-docker compose exec django python manage.py seed_demo
-docker compose exec django python manage.py check --database default
-docker compose exec django python manage.py showmigrations
-docker compose exec django python manage.py makemigrations --check --dry-run
-docker compose exec django python manage.py spectacular --validate --fail-on-warn
+make up           # docker compose up --build -d
 ```
 
-Команда `seed_demo` идемпотентна (повторный запуск не создаёт дубликатов; флаг `--reset` пересоздаёт только демо-данные).
-Те же кнопки **Seed demo data** и **Reset demo data** доступны суперпользователю прямо на странице **Listings** в `/admin/`.
+Создайте суперпользователя для Django Admin и при необходимости наполните базу демо-данными:
+
+```sh
+make superuser    # python manage.py createsuperuser
+make seed         # python manage.py seed_demo (или make seed-reset)
+```
+
+Все команды (`up`, `down`, `logs`, `ps`, `migrate`, `check`, `test`, `shell`) доступны через `make help`.
+
+Команда `seed_demo` идемпотентна (повторный запуск не создаёт дубликатов, а `--reset` пересоздаёт только демо-данные, не затрагивая остальные учётные записи). Запустить сидер можно также кнопками **Seed demo data** / **Reset demo data** на странице **Listings** в `/admin/`.
+
 Демо-аккаунты (пароль `DemoPass2026!`):
-- арендодатели: `anna.host@demo.rental-project.de`, `max.host@demo.rental-project.de`
-- арендаторы: `lisa.guest@demo.rental-project.de`, `tom.guest@demo.rental-project.de`
+- арендодатели (`renter` + `landlord`): `anna.host@demo.rental-project.de`, `max.host@demo.rental-project.de`
+- арендаторы (`renter`): `lisa.guest@demo.rental-project.de`, `tom.guest@demo.rental-project.de`
 
-После изменения кода пересоберите образ командой `docker compose up --build -d`.
-При запуске Django напрямую для локальной разработки можно указать
-`DJANGO_USE_SQLITE=true`. Docker Compose использует MySQL.
+Для локального запуска без MySQL можно выставить `DJANGO_USE_SQLITE=true`.
 
 ## HTTP API, OpenAPI и Django Admin
 
-- Swagger UI: `/api/docs/`
-- ReDoc: `/api/redoc/`
-- OpenAPI Schema: `/api/schema/`
-- Django Admin: `/admin/` (использует стандартные Django-сессии и CSRF; для HTTPS за reverse proxy задайте `DJANGO_HTTPS=true`)
+- **Swagger UI**: `/api/docs/`
+- **ReDoc**: `/api/redoc/`
+- **OpenAPI Schema**: `/api/schema/`
+- **Django Admin**: `/admin/` (использует Django-сессии и CSRF; при HTTPS за reverse proxy задайте `DJANGO_HTTPS=true`)
 
-Базовый путь API — `/api/`. Тела запросов — JSON. Списки используют страницы
-`page` и `page_size` (по умолчанию 20, максимум 100).
-Аутентификация в API — **JWT (`Authorization: Bearer <access>`)**: `POST /api/users/login/`
-возвращает `access` (30 мин) и `refresh` (1 день), `POST /api/users/token/refresh/`
-выдаёт новую пару токенов с ротацией и занесением старого `refresh` в blacklist,
-а `POST /api/users/logout/` отзывает переданный `refresh` токен.
+Базовый путь API — `/api/`. Формат запросов и ответов — JSON. Пагинация списков использует параметры `page` и `page_size` (по умолчанию 20, максимум 100).
 
-| Маршрут после /api/ | Действие |
+Аутентификация в API — **JWT (`Authorization: Bearer <access>`)**: `POST /api/users/login/` возвращает `access` и `refresh`, `POST /api/users/token/refresh/` выполняет ротацию с добавлением старого `refresh` в blacklist, а `POST /api/users/logout/` отзывает переданный `refresh`.
+
+| Маршрут после `/api/` | Действие |
 | --- | --- |
-| POST users/register/ | Имя, email и пароль в полях name, email, password |
-| POST users/login/ | Вход по email/password, возвращает `access` и `refresh` |
-| POST users/token/refresh/ | Ротация `refresh` и выдача новой пары токенов |
-| POST users/logout/ | Отзыв собственного `refresh` токена в blacklist (`{"refresh": "..."}`) |
-| GET users/me/ | Профиль текущего пользователя и его роли (`groups`) |
-| POST users/landlord/ | Самостоятельно подключить возможность сдавать жильё |
-| GET, POST listings/ | Публичный каталог (`average_rating`, `reviews_count`, `views_count`) и создание объявления арендодателем |
-| GET, PUT, PATCH, DELETE listings/{id}/ | Просмотр, редактирование или удаление владельцем. Для скрытия PATCH с `is_active=false` |
-| GET listings/mine/ | Все свои объявления, включая скрытые |
-| GET listings/popular/ | 20 наиболее частых поисковых запросов |
-| GET, POST bookings/ | Свои брони и заявки на свои объекты. При создании передать `listing`, `start_date`, `end_date` |
-| GET bookings/{id}/ | Одна бронь для участника (включая зафиксированную `total_price`) |
-| PATCH bookings/{id}/status/ | Поле `status`. Владелец принимает или отклоняет `pending`, отмечает заезд `confirmed` во время проживания. Арендатор отменяет `pending` или `confirmed` не позднее чем за два дня до заезда |
-| GET bookings/analytics/ | Финансовая и операционная аналитика арендодателя (`financials`, `bookings`, `listings`) |
-| GET, POST reviews/ | Отзывы. Фильтр `booking__listing` по ID объявления. Для создания передать `booking`, `rating` и `comment` |
+| `POST users/register/` | Регистрация (`name`, `email`, `password`) |
+| `POST users/login/` | Вход по `email`/`password`, выдача `access` и `refresh` |
+| `POST users/token/refresh/` | Ротация `refresh` и выдача новой пары токенов |
+| `POST users/logout/` | Отзыв собственного `refresh` в blacklist (`{"refresh": "..."}`) |
+| `GET users/me/` | Профиль текущего пользователя и его роли (`groups`) |
+| `POST users/landlord/` | Подключить роль арендодателя (`landlord`) |
+| `GET, POST listings/` | Публичный каталог (`average_rating`, `reviews_count`, `views_count`) и создание объявления |
+| `GET, PUT, PATCH, DELETE listings/{id}/` | Просмотр, редактирование или удаление владельцем; скрытие через `is_active=false` |
+| `GET listings/mine/` | Все свои объявления, включая скрытые |
+| `GET listings/popular/` | Топ-20 наиболее частых поисковых запросов |
+| `GET, POST bookings/` | Список своих броней/заявок и создание брони (`listing`, `start_date`, `end_date`) |
+| `GET bookings/{id}/` | Детали брони для арендатора или владельца (включая `total_price`) |
+| `PATCH bookings/{id}/status/` | Смена статуса: владелец (`confirmed`, `rejected`, `checked_in`), арендатор (`cancelled` не позднее чем за 2 дня до заезда) |
+| `GET bookings/analytics/` | Финансовая и операционная аналитика арендодателя (`financials`, `bookings`, `listings`) |
+| `GET, POST reviews/` | Отзывы (фильтр `booking__listing`) и публикация отзыва (`booking`, `rating`, `comment`) после завершённого проживания |
 
 Пример поиска: `GET /api/listings/?city=Berlin&min_rooms=2&max_price=120&search=park&ordering=-rating`.
-Поддерживаются также `district`, `housing_type`, `min_price`, `max_rooms`. Сортировка по
-`nightly_price`, `created_at`, `views`, `reviews` и `rating`, префикс минус задаёт убывание
-(объявления без оценок идут в конце списка).
-Детальный просмотр активного публичного объявления записывает событие просмотра.
-Фильтр `period=active` или `period=completed` ограничивает список бронирований.
+Поддерживаются фильтры `city`, `district`, `housing_type`, `min_price`, `max_price`, `min_rooms`, `max_rooms`, `search`, сортировка по `nightly_price`, `created_at`, `views`, `reviews`, `rating` (префикс `-` задаёт убывание, объявления без оценок идут в конце списка) и фильтр броней `?period=active|completed`.
 
-## Проверка и защита
+## Тестирование и CI
 
-GitHub Actions запускает Compose с пустой MySQL, проверяет миграции, валидацию OpenAPI-схемы,
-доступность Swagger UI и Django Admin, полный набор тестов (включая одновременное бронирование)
-и сохранность данных после перезапуска.
-Локально для тестов нужен доступ пользователя БД к отдельной базе `test_rental`.
-Затем выполните `docker compose exec django python manage.py test`.
-
-На защите покажите Swagger UI (`/api/docs/`), Django Admin (`/admin/`), регистрацию и JWT-вход,
-подключение группы `landlord`, создание объявления, поиск/сортировку, бронь с расчётом `total_price`,
-подтверждение, отзыв и аналитику арендодателя (`GET /api/bookings/analytics/`).
-Объясните, как блокировка строки объявления предотвращает пересечения и почему отзыв привязан к проживанию.
-Тесты `tests/test_rental.py` и `tests/test_api.py` проверяют весь сценарий, права, фильтрацию,
-аналитику и конкурентное бронирование на MySQL.
-
-## Развёртывание на EC2
-
-На Linux-хосте с Docker и Compose клонируйте проект, настройте .env, укажите
-публичное доменное имя в DJANGO_ALLOWED_HOSTS, DJANGO_DEBUG=false и DJANGO_HTTPS=true.
-Запустите `docker compose up --build -d`. Порт Gunicorn привязан к loopback.
-Настройте HTTPS reverse proxy на хосте до 127.0.0.1:8000, сохраняя заголовок Host
-и перезаписывая X-Forwarded-Proto. Например, для Caddy достаточно блока:
-
-```caddy
-rentals.example.com {
-    reverse_proxy 127.0.0.1:8000
-}
-```
-
-Подставьте свой домен и направьте DNS на EC2. Разрешите входящие 80/443 для
-HTTPS, SSH ограничьте своим адресом. Проверьте GET /api/listings/ через HTTPS.
-
-### Новый сервер в Стокгольме через Terraform
-
-Конфигурация в `infra/` создаёт один EC2 t3.small, зашифрованный корневой диск
-20 GiB gp3, Elastic IP и security group. Нужны AWS-доступ, публичная подсеть
-в eu-north-1, существующая пара ключей EC2 и IPv4 администратора для SSH.
-Задайте subnet_id, key_name, admin_ipv4 в infra/terraform.tfvars.
-Выполните в infra:
+Запуск проверок и полного набора тестов (при настроенных правах пользователя БД на тестовую базу `test_rental`):
 
 ```sh
-terraform init
-terraform plan -out=rental.tfplan
-terraform apply rental.tfplan
-terraform output -raw catalog_url
+make check        # check, makemigrations --check, spectacular --validate
+make test         # python manage.py test
 ```
 
-Имя nip.io формируется из выделенного Elastic IP автоматически. Cloud-init установит Docker,
-Compose и Caddy, сгенерирует секреты на сервере и поднимет указанный `release_tag`
-(по умолчанию `main`). После завершения cloud-init проверьте HTTPS по `catalog_url`.
-Для диагностики подключитесь как ubuntu и выполните `cloud-init status --long`
-и `sudo journalctl -u rental -u caddy`. Данные MySQL размещаются на корневом
-EBS-диске. Terraform блокирует уничтожение EC2 через prevent_destroy.
+В `tests/test_rental.py` и `tests/test_api.py` покрыты JWT-поток с ротацией/blacklist, права доступа, фильтрация и сортировка каталога, регрессия метрик при просмотрах, жизненный цикл броней и инвариант `total_price`, изоляция аналитики, идемпотентность `seed_demo`, админка, OpenAPI-схема и многопоточный тест гонки бронирования на MySQL (`ConcurrentBooking`).
 
-### Деплой релиза по тегу кнопкой в GitHub Actions
+Workflow [.github/workflows/compose.yml](.github/workflows/compose.yml) на каждый push и PR поднимает чистый Compose-стек с MySQL 8.4, проверяет миграции, OpenAPI-схему, доступность `/api/docs/` и `/admin/login/`, прогоняет все тесты, проверяет сохранность данных после перезапуска контейнеров и валидирует Terraform.
 
-1. Один раз в авторизованном AWS CloudShell запустите из клона репозитория:
+## Деплой в AWS (GitHub Actions по тегам)
+
+Инфраструктура в `infra/` (EC2 `t3.small` в `eu-north-1`, зашифрованный gp3-диск 20 GiB, Elastic IP, Caddy HTTPS с доменом `nip.io`) разворачивается и обновляется через [.github/workflows/deploy.yml](.github/workflows/deploy.yml) без заходов по SSH:
+
+1. Один раз в AWS CloudShell запустите из клона репозитория:
    `bash deploy/bootstrap.sh SUBNET_ID KEY_NAME ADMIN_IPV4`.
-   CloudFormation создаст/обновит стек `rental-bootstrap`: приватный S3-бакет для state,
-   IAM-профиль EC2 для AWS SSM (`rental-ec2-ssm`) и OIDC-роль `rental-github-deploy`
-   с доступом только при запуске с Git-тегов (`refs/tags/*`).
-2. В GitHub → `Settings → Secrets and variables → Actions → Variables`
-   добавьте переменную `AWS_ACCOUNT_ID` (12 цифр вашего AWS-аккаунта).
-3. Создайте и отправьте тег нужной версии:
+   CloudFormation создаст S3-бакет для Terraform state, IAM-профиль `rental-ec2-ssm` для AWS SSM и OIDC-роль `rental-github-deploy` с доступом только из Git-тегов (`refs/tags/*`).
+2. В GitHub (`Settings → Secrets and variables → Actions → Variables`) задайте переменную `AWS_ACCOUNT_ID` (12 цифр вашего AWS-аккаунта).
+3. Создайте и отправьте релизный тег:
    ```sh
    git tag v1.0.0
    git push origin v1.0.0
    ```
-4. В GitHub перейдите в **Actions → Deploy rental to AWS → Run workflow**, в выпадающем
-   списке **Use workflow from** выберите **Tags → v1.0.0** и нажмите **Run workflow**.
+4. В **Actions → Deploy rental to AWS → Run workflow** выберите **Use workflow from → Tags → `v1.0.0`** и запустите workflow.
 
-Workflow сам:
-- прогонит тесты на MySQL 8.4, `spectacular --validate` и валидацию Terraform;
-- автоматически применит Terraform (создаст EC2 на первом запуске или оставит существующий сервер);
-- через AWS SSM переключит `/opt/rental-project` на выбранный тег, пересоберёт контейнер и применит миграции без входа по SSH;
-- проверит живые HTTPS-эндпоинты и выведет ссылки на Catalog, Swagger UI, ReDoc и Django Admin в сводке запуска.
+Workflow прогонит все тесты и проверки, применит Terraform, через AWS SSM переключит `/opt/rental-project` на выбранный тег, пересоберёт контейнер, проверит живые HTTPS-эндпоинты и опубликует ссылки в сводке запуска. Откат на предыдущую версию выполняется тем же запуском на более раннем теге.
 
-Для отката достаточно снова запустить workflow на предыдущем теге (например `v0.9.0`).
-Выберите один способ управления инфраструктурой: при существующем локальном state сначала
-мигрируйте его в S3, чтобы избежать дублирования ресурсов.
+## Структура проекта
+
+```text
+apps/
+  users/       # Кастомная модель User (email-логин), JWT-эндпоинты, профиль, роли renter/landlord
+  listings/    # Объявления, фильтры, пагинация, трекинг просмотров/поиска, seed_demo
+  bookings/    # Бронирования, сервисы транзакций/блокировок, аналитика арендодателя
+  reviews/     # Отзывы (1:1 с завершённым бронированием)
+config/        # Настройки Django/DRF/SimpleJWT/Spectacular, маршрутизация, WSGI
+tests/         # Интеграционные, API и многопоточные тесты
+infra/         # Terraform и шаблон cloud-init (Docker + Caddy)
+deploy/        # CloudFormation bootstrap (S3 state, OIDC, EC2 SSM)
+Makefile       # Короткие команды для Compose, проверок, тестов и сидера
+```
