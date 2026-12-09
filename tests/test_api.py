@@ -167,7 +167,11 @@ class AuthAndProfileTests(APITestCase):
         self.assertEqual(changed.status_code, 204)
 
         self.assertEqual(
-            self.client.post("/api/users/token/refresh/", {"refresh": login.data["refresh"]}, format="json").status_code,
+            self.client.post(
+                "/api/users/token/refresh/",
+                {"refresh": login.data["refresh"]},
+                format="json",
+            ).status_code,
             401,
         )
         self.assertEqual(
@@ -287,18 +291,30 @@ class ListingCatalogTests(APITestCase):
             ).status_code,
             403,
         )
-        self.assertEqual(self.client.patch(f"/api/listings/{self.berlin.pk}/", {"title": "Hack"}, format="json").status_code, 403)
+        self.assertEqual(
+            self.client.patch(f"/api/listings/{self.berlin.pk}/", {"title": "Hack"}, format="json").status_code,
+            403,
+        )
         self.assertEqual(self.client.delete(f"/api/listings/{self.berlin.pk}/").status_code, 403)
         self.assertEqual(self.client.get(f"/api/listings/{self.hidden.pk}/").status_code, 404)
-        self.assertEqual(self.client.patch(f"/api/listings/{self.hidden.pk}/", {"is_active": True}, format="json").status_code, 404)
+        self.assertEqual(
+            self.client.patch(f"/api/listings/{self.hidden.pk}/", {"is_active": True}, format="json").status_code,
+            404,
+        )
 
         self.client.force_authenticate(self.landlord2)
-        self.assertEqual(self.client.patch(f"/api/listings/{self.berlin.pk}/", {"title": "Hack"}, format="json").status_code, 403)
+        self.assertEqual(
+            self.client.patch(f"/api/listings/{self.berlin.pk}/", {"title": "Hack"}, format="json").status_code,
+            403,
+        )
 
         self.client.force_authenticate(self.landlord1)
         mine = self.client.get("/api/listings/mine/")
         self.assertEqual(mine.status_code, 200)
-        self.assertEqual([item["id"] for item in mine.data["results"]], [self.hidden.pk, self.munich.pk, self.berlin.pk])
+        self.assertEqual(
+            [item["id"] for item in mine.data["results"]],
+            [self.hidden.pk, self.munich.pk, self.berlin.pk],
+        )
 
         hidden_detail = self.client.get(f"/api/listings/{self.hidden.pk}/")
         self.assertEqual(hidden_detail.status_code, 200)
@@ -482,7 +498,11 @@ class ListingCatalogTests(APITestCase):
             total_price=Decimal("120.00"),
             status=Booking.Status.PENDING,
         )
-        superuser = User.objects.create_superuser("ladmin@example.com", name="Admin", password="Strong-demo-password-210!")
+        superuser = User.objects.create_superuser(
+            "ladmin@example.com",
+            name="Admin",
+            password="Strong-demo-password-210!",
+        )
         admin_client = APIClient()
         admin_client.force_login(superuser)
         admin_client.post(
@@ -870,9 +890,18 @@ class ReviewTests(APITestCase):
 
         self.client.force_authenticate(guest)
         with patch("django.utils.timezone.localdate", return_value=date(2030, 2, 4)):
-            self.assertEqual(self.client.post("/api/reviews/", {"booking": b2.pk, "rating": 0}, format="json").status_code, 400)
-            self.assertEqual(self.client.post("/api/reviews/", {"booking": b2.pk, "rating": 6}, format="json").status_code, 400)
-            self.assertEqual(self.client.post("/api/reviews/", {"booking": b2.pk, "rating": 4}, format="json").status_code, 201)
+            self.assertEqual(
+                self.client.post("/api/reviews/", {"booking": b2.pk, "rating": 0}, format="json").status_code,
+                400,
+            )
+            self.assertEqual(
+                self.client.post("/api/reviews/", {"booking": b2.pk, "rating": 6}, format="json").status_code,
+                400,
+            )
+            self.assertEqual(
+                self.client.post("/api/reviews/", {"booking": b2.pk, "rating": 4}, format="json").status_code,
+                201,
+            )
 
         filtered = self.client.get("/api/reviews/", {"booking__listing": listing1.pk})
         self.assertEqual(filtered.status_code, 200)
@@ -958,7 +987,11 @@ class DocsAndAdminTests(APITestCase):
         self.assertIn("/admin/login/", anon_res["Location"])
         self.assertEqual(self.client.get("/admin/login/").status_code, 200)
 
-        superuser = User.objects.create_superuser("admin@example.com", name="Admin", password="Strong-demo-password-210!")
+        superuser = User.objects.create_superuser(
+            "admin@example.com",
+            name="Admin",
+            password="Strong-demo-password-210!",
+        )
         listing = Listing.objects.create(
             landlord=superuser,
             title="Admin Flat",
@@ -1009,7 +1042,11 @@ class DocsAndAdminTests(APITestCase):
 
 class SeedDemoTests(APITestCase):
     def test_seed_demo_command_is_idempotent_and_reset_preserves_real_users(self):
-        real_admin = User.objects.create_superuser("real-admin@example.com", name="Real Admin", password="Strong-demo-password-210!")
+        real_admin = User.objects.create_superuser(
+            "real-admin@example.com",
+            name="Real Admin",
+            password="Strong-demo-password-210!",
+        )
 
         call_command("seed_demo", stdout=StringIO())
         self.assertEqual(User.objects.filter(email__endswith="@demo.rental-project.de").count(), 4)
@@ -1066,8 +1103,17 @@ class SeedDemoTests(APITestCase):
         self.assertEqual(Review.objects.count(), 6)
 
     def test_admin_seed_demo_endpoint_permissions_and_flow(self):
-        staff = User.objects.create_user("staff@example.com", name="Staff", password="Strong-demo-password-210!", is_staff=True)
-        superuser = User.objects.create_superuser("super@example.com", name="Super", password="Strong-demo-password-210!")
+        staff = User.objects.create_user(
+            "staff@example.com",
+            name="Staff",
+            password="Strong-demo-password-210!",
+            is_staff=True,
+        )
+        superuser = User.objects.create_superuser(
+            "super@example.com",
+            name="Super",
+            password="Strong-demo-password-210!",
+        )
 
         staff_client = APIClient()
         staff_client.force_login(staff)
@@ -1091,4 +1137,3 @@ class SeedDemoTests(APITestCase):
         self.assertTrue(User.objects.filter(pk=superuser.pk).exists())
         self.assertEqual(Listing.objects.count(), 14)
         self.assertEqual(Booking.objects.count(), 15)
-

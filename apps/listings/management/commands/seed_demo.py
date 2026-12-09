@@ -16,11 +16,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         created = seed_demo_data(reset=options["reset"])
         self.stdout.write(
-            self.style.SUCCESS(
-                "Demo seed complete: "
-                + ", ".join(f"{key}={val}" for key, val in created.items())
-                + "."
-            )
+            self.style.SUCCESS("Demo seed complete: " + ", ".join(f"{key}={val}" for key, val in created.items()) + ".")
         )
         self.stdout.write(f"Demo password: {DEMO_PASSWORD}")
         for user in DEMO_USERS:

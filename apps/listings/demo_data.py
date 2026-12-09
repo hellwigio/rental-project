@@ -227,7 +227,7 @@ def seed_demo_data(reset: bool = False) -> dict[str, int]:
             user.groups.add(landlord_group)
         users.append(user)
 
-    anna, max_host, lisa, tom = users
+    _anna, _max_host, lisa, tom = users
 
     listings = []
     for host_idx, title, desc, city, district, price, rooms, h_type, is_active in DEMO_LISTINGS:
@@ -370,9 +370,7 @@ def seed_demo_data(reset: bool = False) -> dict[str, int]:
             ("munich", 1),
         ]
         searches = [
-            SearchEvent(keyword=kw, user=lisa if i % 2 == 0 else tom)
-            for kw, count in search_plan
-            for i in range(count)
+            SearchEvent(keyword=kw, user=lisa if i % 2 == 0 else tom) for kw, count in search_plan for i in range(count)
         ]
         SearchEvent.objects.bulk_create(searches)
         created["searches"] = len(searches)

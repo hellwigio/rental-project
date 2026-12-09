@@ -29,6 +29,12 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@v4
+      - name: Lint with Ruff
+        uses: astral-sh/ruff-action@v3
+      - name: Check formatting with Ruff
+        uses: astral-sh/ruff-action@v3
+        with:
+          args: "format --check"
       - run: docker compose up --build -d
       - name: Check HTTP, OpenAPI, and migrations
         run: |

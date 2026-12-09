@@ -6,9 +6,7 @@ class IsLandlord(BasePermission):
 
     def has_permission(self, request, view):
         return bool(
-            request.user
-            and request.user.is_authenticated
-            and request.user.groups.filter(name="landlord").exists()
+            request.user and request.user.is_authenticated and request.user.groups.filter(name="landlord").exists()
         )
 
 

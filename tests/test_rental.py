@@ -38,14 +38,14 @@ class RentalFlow(APITestCase):
     def test_public_catalog_booking_and_review(self):
         owner = self.account("owner@example.com")
         guest = self.account("guest@example.com")
-        payload = dict(
-            title="Central studio",
-            description="Near the station",
-            city="Berlin",
-            nightly_price="80.00",
-            rooms=1,
-            housing_type="studio",
-        )
+        payload = {
+            "title": "Central studio",
+            "description": "Near the station",
+            "city": "Berlin",
+            "nightly_price": "80.00",
+            "rooms": 1,
+            "housing_type": "studio",
+        }
         self.assertEqual(owner.get("/api/users/me/").data["groups"], ["renter"])
         self.assertEqual(owner.post("/api/listings/", payload, format="json").status_code, 403)
         self.assertEqual(owner.post("/api/users/landlord/").status_code, 204)
@@ -65,7 +65,7 @@ class RentalFlow(APITestCase):
 
         start = date(2030, 6, 1)
         end = start + timedelta(days=3)
-        dates = dict(listing=listing.data["id"], start_date=start, end_date=end)
+        dates = {"listing": listing.data["id"], "start_date": start, "end_date": end}
         with patch("django.utils.timezone.localdate", return_value=start):
             response = guest.post("/api/bookings/", dates, format="json")
             self.assertEqual(response.status_code, 201, response.data)
@@ -76,7 +76,7 @@ class RentalFlow(APITestCase):
             self.assertEqual(guest.patch(transition, {"status": "confirmed"}, format="json").status_code, 403)
             self.assertEqual(owner.patch(transition, {"status": "confirmed"}, format="json").status_code, 200)
             self.assertEqual(owner.patch(transition, {"status": "checked_in"}, format="json").status_code, 200)
-            review = dict(booking=booking, rating=5, comment="Excellent stay.")
+            review = {"booking": booking, "rating": 5, "comment": "Excellent stay."}
             self.assertEqual(guest.post("/api/reviews/", review, format="json").status_code, 400)
 
         with patch("django.utils.timezone.localdate", return_value=end):
@@ -94,7 +94,10 @@ class RentalFlow(APITestCase):
         self.assertEqual(owner.delete(detail).status_code, 400)
         self.assertEqual(owner.patch(detail, {"is_active": False}, format="json").status_code, 200)
         self.assertEqual(self.client.get(detail).status_code, 404)
-        self.assertEqual(guest.post("/api/users/logout/", {"refresh": guest._refresh_token}, format="json").status_code, 204)
+        self.assertEqual(
+            guest.post("/api/users/logout/", {"refresh": guest._refresh_token}, format="json").status_code,
+            204,
+        )
 
 
 @skipUnless(connection.vendor == "mysql", "Requires MySQL row locks")
@@ -149,7 +152,7 @@ class CancellationTests(APITestCase):
             housing_type="apartment",
             nightly_price=100,
         )
-        self.dates = dict(listing=self.listing.pk, start_date=self.start, end_date=self.start + timedelta(days=3))
+        self.dates = {"listing": self.listing.pk, "start_date": self.start, "end_date": self.start + timedelta(days=3)}
         self.booking = Booking.objects.create(
             renter=self.guest,
             listing=self.listing,
@@ -197,14 +200,22 @@ class CancellationTests(APITestCase):
         self.client.force_authenticate(self.owner)
         with patch("django.utils.timezone.localdate", return_value=self.start):
             self.assertEqual(
-                self.client.patch(f"/api/bookings/{pending.pk}/status/", {"status": "cancelled"}, format="json").status_code,
+                self.client.patch(
+                    f"/api/bookings/{pending.pk}/status/",
+                    {"status": "cancelled"},
+                    format="json",
+                ).status_code,
                 400,
             )
 
         self.client.force_authenticate(self.stranger)
         with patch("django.utils.timezone.localdate", return_value=self.start):
             self.assertEqual(
-                self.client.patch(f"/api/bookings/{pending.pk}/status/", {"status": "cancelled"}, format="json").status_code,
+                self.client.patch(
+                    f"/api/bookings/{pending.pk}/status/",
+                    {"status": "cancelled"},
+                    format="json",
+                ).status_code,
                 404,
             )
             with self.assertRaises(PermissionDenied):

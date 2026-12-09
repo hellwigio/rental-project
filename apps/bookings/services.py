@@ -33,7 +33,11 @@ def reserve(renter, listing, start_date, end_date):
         raise ValidationError(f"Maximum stay is {MAX_STAY_NIGHTS} nights.")
     if end_date > today + timedelta(days=MAX_ADVANCE_DAYS):
         raise ValidationError(f"Bookings cannot extend more than {MAX_ADVANCE_DAYS} days ahead.")
-    if listing.bookings.filter(status__in=OCCUPYING_STATUSES, start_date__lt=end_date, end_date__gt=start_date).exists():
+    if listing.bookings.filter(
+        status__in=OCCUPYING_STATUSES,
+        start_date__lt=end_date,
+        end_date__gt=start_date,
+    ).exists():
         raise ValidationError("Dates already occupied.")
     if listing.bookings.filter(
         renter=renter,
@@ -128,9 +132,7 @@ def landlord_analytics(user):
         active=Count("pk", filter=Q(is_active=True)),
     )
     total_views = ListingView.objects.filter(listing__landlord=user).count()
-    avg_rating = Review.objects.filter(booking__listing__landlord=user).aggregate(
-        avg=Round(Avg("rating"), 2)
-    )["avg"]
+    avg_rating = Review.objects.filter(booking__listing__landlord=user).aggregate(avg=Round(Avg("rating"), 2))["avg"]
 
     return {
         "financials": {
