@@ -11,3 +11,5 @@ staticfiles/
 *.tfstate.*
 *.tfvars
 *.tfplan
+DEFENSE.md
+postman/
