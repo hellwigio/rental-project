@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth.models import Group
@@ -253,20 +253,22 @@ def seed_demo_data(reset: bool = False) -> dict[str, int]:
     today = timezone.localdate()
 
     completed_specs = [
-        (0, lisa, date(2026, 10, 5), date(2026, 10, 9), 5, "Super central and spotless apartment near the park."),
-        (0, tom, date(2026, 11, 2), date(2026, 11, 5), 4, "Great natural light and fast Wi-Fi for remote work."),
-        (1, lisa, date(2026, 10, 14), date(2026, 10, 17), 5, "Lovely quiet studio with everything we needed."),
-        (7, tom, date(2026, 10, 20), date(2026, 10, 24), 5, "Steps from the English Garden, very comfortable stay."),
-        (8, lisa, date(2026, 11, 8), date(2026, 11, 11), 4, "Vibrant neighborhood and smooth key handover."),
-        (10, tom, date(2026, 11, 12), date(2026, 11, 14), 3, "Nice river walk nearby, top-floor stairs are steep."),
+        (0, lisa, 28, 24, 5, "Super central and spotless apartment near the park."),
+        (0, tom, 22, 19, 4, "Great natural light and fast Wi-Fi for remote work."),
+        (1, lisa, 20, 17, 5, "Lovely quiet studio with everything we needed."),
+        (7, tom, 18, 14, 5, "Steps from the English Garden, very comfortable stay."),
+        (8, lisa, 15, 12, 4, "Vibrant neighborhood and smooth key handover."),
+        (10, tom, 12, 10, 3, "Nice river walk nearby, top-floor stairs are steep."),
     ]
-    for idx, guest, start, end, rating, comment in completed_specs:
+    for idx, guest, start_ago, end_ago, rating, comment in completed_specs:
         listing = listings[idx]
+        start = today - timedelta(days=start_ago)
+        end = today - timedelta(days=end_ago)
         booking = Booking.objects.filter(
             listing=listing,
             renter=guest,
-            start_date=start,
-            end_date=end,
+            status=Status.CHECKED_IN,
+            end_date__lte=today,
         ).first()
         if booking is None:
             booking = _create_booking_if_missing(listing, guest, start, end, Status.CHECKED_IN)
@@ -277,6 +279,28 @@ def seed_demo_data(reset: bool = False) -> dict[str, int]:
         )
         if rev_created:
             created["reviews"] += 1
+
+    # Freshly completed stays within the 30-day review window without reviews for live demo
+    unreviewed_completed_specs = [
+        (4, lisa, 5, 2),
+        (12, tom, 4, 1),
+    ]
+    for idx, guest, start_ago, end_ago in unreviewed_completed_specs:
+        listing = listings[idx]
+        if not Booking.objects.filter(
+            listing=listing,
+            renter=guest,
+            status=Status.CHECKED_IN,
+            end_date__lte=today,
+        ).exists():
+            _create_booking_if_missing(
+                listing,
+                guest,
+                today - timedelta(days=start_ago),
+                today - timedelta(days=end_ago),
+                Status.CHECKED_IN,
+            )
+            created["bookings"] += 1
 
     # Active ongoing check-in
     if not Booking.objects.filter(

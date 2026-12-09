@@ -1,0 +1,1145 @@
+{
+  "info": {
+    "_postman_id": "a7f9c120-8e42-4c61-9a10-3e72d80c1f01",
+    "name": "Rental Project — Defense Demo",
+    "description": "Ready-to-run defense collection covering anonymous permissions, catalog filtering/search/sorting/pagination, renter booking lifecycle & validation edge cases, reviews, landlord confirmation/analytics, and competing pending auto-rejection.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const formatDate = (offsetDays) => {",
+          "    const d = new Date();",
+          "    d.setUTCDate(d.getUTCDate() + offsetDays);",
+          "    return d.toISOString().slice(0, 10);",
+          "};",
+          "pm.collectionVariables.set(\"past_start\", formatDate(-10));",
+          "pm.collectionVariables.set(\"past_end\", formatDate(-7));",
+          "pm.collectionVariables.set(\"far_start\", formatDate(36500));",
+          "pm.collectionVariables.set(\"far_end\", formatDate(36503));",
+          "pm.collectionVariables.set(\"long_start\", formatDate(50));",
+          "pm.collectionVariables.set(\"long_end\", formatDate(85));",
+          "pm.collectionVariables.set(\"overlap_start\", formatDate(11));",
+          "pm.collectionVariables.set(\"overlap_end\", formatDate(14));",
+          "pm.collectionVariables.set(\"demo_start\", formatDate(40));",
+          "pm.collectionVariables.set(\"demo_end\", formatDate(43));",
+          "pm.collectionVariables.set(\"conflict_start\", formatDate(60));",
+          "pm.collectionVariables.set(\"conflict_end\", formatDate(63));"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    { "key": "past_start", "value": "", "type": "string" },
+    { "key": "past_end", "value": "", "type": "string" },
+    { "key": "far_start", "value": "", "type": "string" },
+    { "key": "far_end", "value": "", "type": "string" },
+    { "key": "long_start", "value": "", "type": "string" },
+    { "key": "long_end", "value": "", "type": "string" },
+    { "key": "overlap_start", "value": "", "type": "string" },
+    { "key": "overlap_end", "value": "", "type": "string" },
+    { "key": "demo_start", "value": "", "type": "string" },
+    { "key": "demo_end", "value": "", "type": "string" },
+    { "key": "conflict_start", "value": "", "type": "string" },
+    { "key": "conflict_end", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "0. Setup (Run Before Defense)",
+      "auth": {
+        "type": "noauth"
+      },
+      "item": [
+        {
+          "name": "0.1 Login Landlord (Anna)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Landlord login returns 200\", () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.environment.set(\"landlord_access\", data.access);",
+                  "pm.environment.set(\"landlord_refresh\", data.refresh);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{landlord_email}}\",\n  \"password\": \"{{demo_password}}\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/users/login/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "users", "login", ""]
+            }
+          }
+        },
+        {
+          "name": "0.2 Login Renter 1 (Lisa)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Renter 1 login returns 200\", () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.environment.set(\"renter_access\", data.access);",
+                  "pm.environment.set(\"renter_refresh\", data.refresh);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{renter_email}}\",\n  \"password\": \"{{demo_password}}\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/users/login/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "users", "login", ""]
+            }
+          }
+        },
+        {
+          "name": "0.3 Login Renter 2 (Tom)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Renter 2 login returns 200\", () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.environment.set(\"renter2_access\", data.access);",
+                  "pm.environment.set(\"renter2_refresh\", data.refresh);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{renter2_email}}\",\n  \"password\": \"{{demo_password}}\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/users/login/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "users", "login", ""]
+            }
+          }
+        },
+        {
+          "name": "0.4 Fetch Demo Listing ID (Mitte Loft)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Found Mitte demo listing\", () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    const data = pm.response.json();",
+                  "    pm.expect(data.results.length).to.be.above(0);",
+                  "    pm.environment.set(\"listing_id\", String(data.results[0].id));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/listings/?search=Mitte",
+              "host": ["{{base_url}}"],
+              "path": ["api", "listings", ""],
+              "query": [
+                { "key": "search", "value": "Mitte" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "0.5 Fetch Lisa's Unreviewed Completed Booking",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Found Lisa completed booking\", () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    const data = pm.response.json();",
+                  "    pm.expect(data.results.length).to.be.above(0);",
+                  "    pm.environment.set(\"completed_booking_id\", String(data.results[0].id));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{renter_access}}", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/bookings/?period=completed",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", ""],
+              "query": [
+                { "key": "period", "value": "completed" }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "1. Anonymous User (No Auth)",
+      "auth": {
+        "type": "noauth"
+      },
+      "item": [
+        {
+          "name": "1.1 Public Catalog (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Public catalog returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/listings/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "listings", ""]
+            }
+          }
+        },
+        {
+          "name": "1.2 Public Popular Queries (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Popular queries returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/listings/popular/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "listings", "popular", ""]
+            }
+          }
+        },
+        {
+          "name": "1.3 Public Reviews (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Public reviews returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/reviews/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "reviews", ""]
+            }
+          }
+        },
+        {
+          "name": "1.4 Create Booking Denied (401, no 500)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Anonymous booking returns 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"listing\": 1,\n  \"start_date\": \"{{demo_start}}\",\n  \"end_date\": \"{{demo_end}}\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "1.5 Profile Denied (401, no 500)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Anonymous profile returns 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/users/me/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "users", "me", ""]
+            }
+          }
+        },
+        {
+          "name": "1.6 Create Listing Denied (401, no 500)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Anonymous listing creation returns 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Unauthorized Listing\",\n  \"description\": \"Should be rejected with 401\",\n  \"city\": \"Berlin\",\n  \"district\": \"Mitte\",\n  \"nightly_price\": \"99.00\",\n  \"rooms\": 1,\n  \"housing_type\": \"studio\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/listings/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "listings", ""]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Catalog — Filter, Search, Sort & Pagination",
+      "auth": {
+        "type": "noauth"
+      },
+      "item": [
+        {
+          "name": "2.1 Filter by City & Price",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Filter by city and price returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/listings/?city=Berlin&min_price=50&max_price=150",
+              "host": ["{{base_url}}"],
+              "path": ["api", "listings", ""],
+              "query": [
+                { "key": "city", "value": "Berlin" },
+                { "key": "min_price", "value": "50" },
+                { "key": "max_price", "value": "150" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "2.2 Filter by Rooms & Housing Type",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Filter by rooms and housing type returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/listings/?min_rooms=2&housing_type=apartment",
+              "host": ["{{base_url}}"],
+              "path": ["api", "listings", ""],
+              "query": [
+                { "key": "min_rooms", "value": "2" },
+                { "key": "housing_type", "value": "apartment" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "2.3 Keyword Search",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Keyword search returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/listings/?search=park",
+              "host": ["{{base_url}}"],
+              "path": ["api", "listings", ""],
+              "query": [
+                { "key": "search", "value": "park" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "2.4 Sort by Rating (desc, nulls last)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Sort by rating returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/listings/?ordering=-rating",
+              "host": ["{{base_url}}"],
+              "path": ["api", "listings", ""],
+              "query": [
+                { "key": "ordering", "value": "-rating" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "2.5 Sort by Nightly Price (asc)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Sort by nightly_price returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/listings/?ordering=nightly_price",
+              "host": ["{{base_url}}"],
+              "path": ["api", "listings", ""],
+              "query": [
+                { "key": "ordering", "value": "nightly_price" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "2.6 Pagination (page=2, page_size=4)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Pagination returns 200 with page size 4\", () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().results.length).to.eql(4);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/listings/?page=2&page_size=4",
+              "host": ["{{base_url}}"],
+              "path": ["api", "listings", ""],
+              "query": [
+                { "key": "page", "value": "2" },
+                { "key": "page_size", "value": "4" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "2.7 Listing Detail (increments views_count)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Listing detail returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/listings/{{listing_id}}/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "listings", "{{listing_id}}", ""]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Renter Flow & Validations (Lisa)",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          { "key": "token", "value": "{{renter_access}}", "type": "string" }
+        ]
+      },
+      "item": [
+        {
+          "name": "3.1 My Profile (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Renter profile returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/users/me/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "users", "me", ""]
+            }
+          }
+        },
+        {
+          "name": "3.2 Happy Path — Create Pending Booking (201)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Pending booking created with total_price\", () => {",
+                  "    pm.response.to.have.status(201);",
+                  "    const data = pm.response.json();",
+                  "    pm.expect(data.status).to.eql(\"pending\");",
+                  "    pm.expect(data).to.have.property(\"total_price\");",
+                  "    pm.environment.set(\"booking_id\", String(data.id));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"listing\": {{listing_id}},\n  \"start_date\": \"{{demo_start}}\",\n  \"end_date\": \"{{demo_end}}\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "3.3 Validation — Past Dates Rejected (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Past dates rejected with 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"listing\": {{listing_id}},\n  \"start_date\": \"{{past_start}}\",\n  \"end_date\": \"{{past_end}}\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "3.4 Validation — 100 Years Ahead Rejected (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Booking 100 years ahead rejected with 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"listing\": {{listing_id}},\n  \"start_date\": \"{{far_start}}\",\n  \"end_date\": \"{{far_end}}\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "3.5 Validation — Stay > 30 Nights Rejected (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Stay longer than 30 nights rejected with 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"listing\": {{listing_id}},\n  \"start_date\": \"{{long_start}}\",\n  \"end_date\": \"{{long_end}}\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "3.6 Validation — Overlapping Confirmed Dates Rejected (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Overlapping confirmed dates rejected with 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"listing\": {{listing_id}},\n  \"start_date\": \"{{overlap_start}}\",\n  \"end_date\": \"{{overlap_end}}\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "3.7 Leave Review on Completed Stay (201)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Review created on completed stay\", () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"booking\": {{completed_booking_id}},\n  \"rating\": 5,\n  \"comment\": \"Spotless apartment, quiet courtyard, smooth check-in!\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/reviews/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "reviews", ""]
+            }
+          }
+        },
+        {
+          "name": "3.8 Validation — Duplicate Review Blocked (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Duplicate review rejected with 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"booking\": {{completed_booking_id}},\n  \"rating\": 4,\n  \"comment\": \"Second review attempt should be blocked.\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/reviews/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "reviews", ""]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Landlord Flow (Anna)",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          { "key": "token", "value": "{{landlord_access}}", "type": "string" }
+        ]
+      },
+      "item": [
+        {
+          "name": "4.1 Confirm Renter's Booking (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Booking confirmed by landlord\", () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql(\"confirmed\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"confirmed\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{booking_id}}/status/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", "{{booking_id}}", "status", ""]
+            }
+          }
+        },
+        {
+          "name": "4.2 My Listings incl. Hidden Drafts (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Landlord own listings returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/listings/mine/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "listings", "mine", ""]
+            }
+          }
+        },
+        {
+          "name": "4.3 Landlord Analytics (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Landlord analytics returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/bookings/analytics/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", "analytics", ""]
+            }
+          }
+        },
+        {
+          "name": "4.4 Optional — Cancel Confirmed Booking (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Confirmed booking cancelled by landlord\", () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql(\"cancelled\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"cancelled\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{booking_id}}/status/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", "{{booking_id}}", "status", ""]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Bonus — Competing Pending Auto-Reject",
+      "item": [
+        {
+          "name": "5.1 Tom Creates Pending Booking (201)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Tom pending booking created\", () => {",
+                  "    pm.response.to.have.status(201);",
+                  "    const data = pm.response.json();",
+                  "    pm.expect(data.status).to.eql(\"pending\");",
+                  "    pm.environment.set(\"tom_conflict_booking_id\", String(data.id));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{renter2_access}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"listing\": {{listing_id}},\n  \"start_date\": \"{{conflict_start}}\",\n  \"end_date\": \"{{conflict_end}}\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "5.2 Lisa Creates Overlapping Pending Booking (201)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Lisa overlapping pending booking allowed\", () => {",
+                  "    pm.response.to.have.status(201);",
+                  "    const data = pm.response.json();",
+                  "    pm.expect(data.status).to.eql(\"pending\");",
+                  "    pm.environment.set(\"lisa_conflict_booking_id\", String(data.id));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{renter_access}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"listing\": {{listing_id}},\n  \"start_date\": \"{{conflict_start}}\",\n  \"end_date\": \"{{conflict_end}}\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "5.3 Anna Confirms Lisa's Booking (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Anna confirms Lisa booking\", () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql(\"confirmed\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{landlord_access}}", "type": "string" }
+              ]
+            },
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"confirmed\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{lisa_conflict_booking_id}}/status/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", "{{lisa_conflict_booking_id}}", "status", ""]
+            }
+          }
+        },
+        {
+          "name": "5.4 Verify Tom's Competing Pending Auto-Rejected (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Tom competing pending booking was auto-rejected\", () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql(\"rejected\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{renter2_access}}", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{tom_conflict_booking_id}}/",
+              "host": ["{{base_url}}"],
+              "path": ["api", "bookings", "{{tom_conflict_booking_id}}", ""]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1016,7 +1016,7 @@ class SeedDemoTests(APITestCase):
         self.assertEqual(Listing.objects.count(), 14)
         self.assertEqual(Listing.objects.filter(is_active=True).count(), 12)
         self.assertEqual(Listing.objects.filter(is_active=False).count(), 2)
-        self.assertEqual(Booking.objects.count(), 13)
+        self.assertEqual(Booking.objects.count(), 15)
         self.assertEqual(Review.objects.count(), 6)
         self.assertGreater(ListingView.objects.count(), 0)
         self.assertGreater(SearchEvent.objects.count(), 0)
@@ -1033,23 +1033,36 @@ class SeedDemoTests(APITestCase):
         self.client.force_authenticate(anna)
         analytics = self.client.get("/api/bookings/analytics/")
         self.assertEqual(analytics.status_code, 200)
-        self.assertEqual(analytics.data["bookings"]["total"], 7)
-        self.assertEqual(analytics.data["bookings"]["completed"], 3)
+        self.assertEqual(analytics.data["bookings"]["total"], 8)
+        self.assertEqual(analytics.data["bookings"]["completed"], 4)
         self.assertGreater(Decimal(analytics.data["financials"]["total_earnings"]), Decimal("0.00"))
+        self.client.force_authenticate(None)
+
+        lisa = User.objects.get(email="lisa.guest@demo.rental-project.de")
+        self.client.force_authenticate(lisa)
+        completed_list = self.client.get("/api/bookings/?period=completed")
+        self.assertEqual(completed_list.status_code, 200)
+        latest_completed_id = completed_list.data["results"][0]["id"]
+        review_resp = self.client.post(
+            "/api/reviews/",
+            {"booking": latest_completed_id, "rating": 5, "comment": "Great stay!"},
+            format="json",
+        )
+        self.assertEqual(review_resp.status_code, 201)
         self.client.force_authenticate(None)
 
         # Second invocation must not create duplicates
         call_command("seed_demo", stdout=StringIO())
         self.assertEqual(User.objects.filter(email__endswith="@demo.rental-project.de").count(), 4)
         self.assertEqual(Listing.objects.count(), 14)
-        self.assertEqual(Booking.objects.count(), 13)
-        self.assertEqual(Review.objects.count(), 6)
+        self.assertEqual(Booking.objects.count(), 15)
+        self.assertEqual(Review.objects.count(), 7)
 
         # Reset recreates demo records without touching real users
         call_command("seed_demo", "--reset", stdout=StringIO())
         self.assertTrue(User.objects.filter(pk=real_admin.pk).exists())
         self.assertEqual(Listing.objects.count(), 14)
-        self.assertEqual(Booking.objects.count(), 13)
+        self.assertEqual(Booking.objects.count(), 15)
         self.assertEqual(Review.objects.count(), 6)
 
     def test_admin_seed_demo_endpoint_permissions_and_flow(self):
@@ -1071,11 +1084,11 @@ class SeedDemoTests(APITestCase):
         seeded = admin_client.post("/admin/listings/listing/seed-demo/")
         self.assertEqual(seeded.status_code, 302)
         self.assertEqual(Listing.objects.count(), 14)
-        self.assertEqual(Booking.objects.count(), 13)
+        self.assertEqual(Booking.objects.count(), 15)
 
         reset = admin_client.post("/admin/listings/listing/seed-demo/", {"reset": "1"})
         self.assertEqual(reset.status_code, 302)
         self.assertTrue(User.objects.filter(pk=superuser.pk).exists())
         self.assertEqual(Listing.objects.count(), 14)
-        self.assertEqual(Booking.objects.count(), 13)
+        self.assertEqual(Booking.objects.count(), 15)
 
