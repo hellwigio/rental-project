@@ -1137,3 +1137,64 @@ class SeedDemoTests(APITestCase):
         self.assertTrue(User.objects.filter(pk=superuser.pk).exists())
         self.assertEqual(Listing.objects.count(), 14)
         self.assertEqual(Booking.objects.count(), 15)
+
+
+class ErrorFormatTests(APITestCase):
+    def test_unified_error_response_format(self):
+        unauth = self.client.get("/api/users/me/")
+        self.assertEqual(unauth.status_code, 401)
+        self.assertEqual(set(unauth.data.keys()), {"status_code", "detail"})
+        self.assertEqual(unauth.data["status_code"], 401)
+        self.assertIsInstance(unauth.data["detail"], str)
+
+        invalid_token = self.client.get("/api/users/me/", HTTP_AUTHORIZATION="Bearer not-a-valid-token")
+        self.assertEqual(invalid_token.status_code, 401)
+        self.assertEqual(set(invalid_token.data.keys()), {"status_code", "detail"})
+        self.assertEqual(invalid_token.data["status_code"], 401)
+        self.assertIsInstance(invalid_token.data["detail"], str)
+
+        host = create_user("errhost@example.com", landlord=True)
+        guest = create_user("errguest@example.com")
+        listing = Listing.objects.create(
+            landlord=host,
+            title="Error Format Flat",
+            description="Desc",
+            city="Berlin",
+            nightly_price=Decimal("90.00"),
+            rooms=1,
+            housing_type=Listing.HousingType.STUDIO,
+        )
+
+        self.client.force_authenticate(guest)
+        forbidden = self.client.post("/api/listings/", {}, format="json")
+        self.assertEqual(forbidden.status_code, 403)
+        self.assertEqual(set(forbidden.data.keys()), {"status_code", "detail"})
+        self.assertEqual(forbidden.data["status_code"], 403)
+
+        booking_err = self.client.post(
+            "/api/bookings/",
+            {
+                "listing": listing.pk,
+                "start_date": "2020-01-01",
+                "end_date": "2020-01-03",
+            },
+            format="json",
+        )
+        self.assertEqual(booking_err.status_code, 400)
+        self.assertEqual(set(booking_err.data.keys()), {"status_code", "detail"})
+        self.assertEqual(booking_err.data["status_code"], 400)
+        self.assertIn("future or current arrival", booking_err.data["detail"])
+        self.client.force_authenticate(None)
+
+        field_err = self.client.post(
+            "/api/users/register/",
+            {"name": "", "email": "not-an-email", "password": "123"},
+            format="json",
+        )
+        self.assertEqual(field_err.status_code, 400)
+        self.assertEqual(set(field_err.data.keys()), {"status_code", "detail", "errors"})
+        self.assertEqual(field_err.data["status_code"], 400)
+        self.assertEqual(field_err.data["detail"], "Validation error.")
+        self.assertIsInstance(field_err.data["errors"], dict)
+        self.assertIn("name", field_err.data["errors"])
+        self.assertIn("email", field_err.data["errors"])
