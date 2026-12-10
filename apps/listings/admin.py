@@ -33,6 +33,7 @@ class ListingAdmin(admin.ModelAdmin):
     readonly_fields = ("created_at", "updated_at")
     actions = ("mark_active", "mark_inactive")
 
+    # Регистрирует кастомный URL /admin/listings/listing/seed-demo/ для кнопок демо-данных.
     def get_urls(self):
         custom_urls = [
             path(
@@ -43,9 +44,12 @@ class ListingAdmin(admin.ModelAdmin):
         ]
         return custom_urls + super().get_urls()
 
+    # Обрабатывает POST-запрос кнопок Seed и Reset demo data только от суперюзера.
     def seed_demo_view(self, request):
+        # Запрещает GET-запросы, чтобы нельзя было случайно сбросить базу переходом по ссылке.
         if request.method != "POST":
             return HttpResponseNotAllowed(["POST"])
+        # Ограничивает наполнение и очистку демо-данных только суперпользователем.
         if not request.user.is_superuser:
             raise PermissionDenied
         reset = request.POST.get("reset") == "1"
@@ -63,10 +67,12 @@ class ListingAdmin(admin.ModelAdmin):
         )
         return redirect(reverse("admin:listings_listing_changelist"))
 
+    # Массовое действие админки: публикует выбранные объявления.
     @admin.action(description="Publish selected listings")
     def mark_active(self, request, queryset):
         queryset.update(is_active=True)
 
+    # Массово скрывает объявления под блокировкой и отклоняет их pending-заявки.
     @admin.action(description="Hide selected listings")
     def mark_inactive(self, request, queryset):
         with transaction.atomic():
@@ -78,6 +84,7 @@ class ListingAdmin(admin.ModelAdmin):
             ).update(status=Booking.Status.REJECTED, updated_at=timezone.now())
 
 
+# Журнал поисковых запросов доступен в админке только для чтения.
 @admin.register(SearchEvent)
 class SearchEventAdmin(admin.ModelAdmin):
     list_display = ("id", "keyword", "user", "created_at")
@@ -93,6 +100,7 @@ class SearchEventAdmin(admin.ModelAdmin):
         return False
 
 
+# Журнал просмотров объявлений доступен в админке только для чтения.
 @admin.register(ListingView)
 class ListingViewAdmin(admin.ModelAdmin):
     list_display = ("id", "listing", "user", "created_at")

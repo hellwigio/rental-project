@@ -3,14 +3,18 @@ from django.db import models, router, transaction
 from django.utils import timezone
 
 
+# Кастомный менеджер пользователей: логин по email и автовыдача группы renter.
 class UserManager(BaseUserManager):
+    # Ищет пользователя по нормализованному email в нижнем регистре.
     def get_by_natural_key(self, email):
         return self.get(email=self.normalize_email(email))
 
+    # Приводит весь email к нижнему регистру для уникальности без учета регистра.
     @classmethod
     def normalize_email(cls, email):
         return super().normalize_email(email).lower()
 
+    # Создает пользователя, хеширует пароль и атомарно добавляет в группу renter.
     def create_user(self, email, password=None, **extra_fields):
         email = self.normalize_email(email)
         if not email:
@@ -24,6 +28,7 @@ class UserManager(BaseUserManager):
             user.groups.add(renters)
         return user
 
+    # Создает администратора, проверяя обязательные флаги is_staff и is_superuser.
     def create_superuser(self, email, password=None, **extra_fields):
         extra_fields.setdefault("is_staff", True)
         extra_fields.setdefault("is_superuser", True)
@@ -32,6 +37,7 @@ class UserManager(BaseUserManager):
         return self.create_user(email, password, **extra_fields)
 
 
+# Кастомная модель пользователя (логин по email вместо username).
 class User(AbstractBaseUser, PermissionsMixin):
     email = models.EmailField(unique=True)
     name = models.CharField(max_length=150)
