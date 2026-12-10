@@ -32,6 +32,7 @@ class Bookings(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.RetrieveMo
     queryset = Booking.objects.none()
     serializer_class = BookingSerializer
 
+    # Показывает только брони текущего пользователя (как арендатора или владельца) и фильтрует по period.
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Booking.objects.none()
@@ -48,9 +49,11 @@ class Bookings(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.RetrieveMo
             raise ValidationError({"period": "Choose active or completed."})
         return qs
 
+    # Создает бронь через сервис reserve(), проверяя даты, лимиты и пересечения.
     def perform_create(self, serializer):
         serializer.instance = services.reserve(self.request.user, **serializer.validated_data)
 
+    # Меняет статус брони (confirmed, rejected, cancelled, checked_in) через сервис change_status().
     @extend_schema(request=StatusChange, responses=BookingSerializer, tags=["Bookings"])
     @action(detail=True, methods=["patch"], url_path="status")
     def transition(self, request, pk=None):
@@ -59,6 +62,7 @@ class Bookings(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.RetrieveMo
         booking = services.change_status(request.user, self.get_object(), change.validated_data["status"])
         return Response(self.get_serializer(booking).data)
 
+    # Возвращает сводную аналитику арендодателя по выручке, броням, просмотрам и рейтингу.
     @extend_schema(responses=LandlordAnalyticsSerializer, tags=["Bookings"])
     @action(detail=False, methods=["get"], permission_classes=[IsLandlord])
     def analytics(self, request):

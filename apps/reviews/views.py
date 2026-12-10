@@ -8,6 +8,7 @@ from .serializers import ReviewSerializer
 from .services import leave_review
 
 
+# Публичный список отзывов по активным объявлениям и публикация отзыва арендатором.
 @extend_schema_view(
     get=extend_schema(tags=["Reviews"]),
     post=extend_schema(tags=["Reviews"]),
@@ -19,5 +20,6 @@ class Reviews(ListCreateAPIView):
     filter_backends = [DjangoFilterBackend]
     filterset_fields = {"booking__listing": ["exact"]}
 
+    # Создает отзыв через сервис leave_review(), проверяя завершенность брони и 30-дневное окно.
     def perform_create(self, serializer):
         serializer.instance = leave_review(self.request.user, **serializer.validated_data)

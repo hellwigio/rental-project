@@ -21,6 +21,7 @@ from .permissions import IsListingOwnerOrReadOnly
 from .serializers import ListingSerializer, PopularQuerySerializer
 
 
+# Добавляет к queryset метрики (просмотры, отзывы, рейтинг) через Subquery без N+1.
 def with_metrics(queryset):
     views_subquery = (
         ListingView.objects.filter(listing_id=OuterRef("pk"))
@@ -59,6 +60,7 @@ class CatalogOrdering(filters.OrderingFilter):
         "rating": "average_rating",
     }
 
+    # Сортирует каталог по полям и метрикам; объявления без рейтинга ставит в конец.
     def filter_queryset(self, request, queryset, view):
         ordering = self.get_ordering(request, queryset, view)
         if not ordering:
@@ -94,6 +96,7 @@ class Listings(viewsets.ModelViewSet):
     ordering_fields = ["nightly_price", "created_at", "views", "reviews", "rating"]
     ordering = ["-created_at", "-pk"]
 
+    # Фильтрует видимость: публично только активные объявления, владельцу видны скрытые.
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Listing.objects.none()
@@ -105,9 +108,11 @@ class Listings(viewsets.ModelViewSet):
             return with_metrics(Listing.objects.filter(Q(is_active=True) | Q(landlord=self.request.user)))
         return with_metrics(Listing.objects.filter(is_active=True))
 
+    # Применяет фильтры, поиск и сортировку только для списка каталога (list).
     def filter_queryset(self, queryset):
         return super().filter_queryset(queryset) if self.action == "list" else queryset
 
+    # Отдает каталог объявлений и сохраняет поисковый запрос в SearchEvent для аналитики.
     def list(self, request, *args, **kwargs):
         keyword = request.query_params.get("search", "").strip().casefold()
         if len(keyword) > 200:
@@ -117,6 +122,7 @@ class Listings(viewsets.ModelViewSet):
             SearchEvent.objects.create(keyword=keyword, user=request.user if request.user.is_authenticated else None)
         return response
 
+    # Возвращает карточку объявления и записывает просмотр в ListingView.
     def retrieve(self, request, *args, **kwargs):
         listing = self.get_object()
         if listing.is_active:
@@ -124,9 +130,11 @@ class Listings(viewsets.ModelViewSet):
             listing.views_count = (listing.views_count or 0) + 1
         return Response(self.get_serializer(listing).data)
 
+    # Привязывает создаваемое объявление к текущему авторизованному владельцу.
     def perform_create(self, serializer):
         serializer.save(landlord=self.request.user)
 
+    # Обновляет объявление; при скрытии (is_active=False) автоматически отклоняет pending-заявки.
     @transaction.atomic
     def perform_update(self, serializer):
         locked = Listing.objects.select_for_update().get(pk=serializer.instance.pk)
@@ -138,18 +146,21 @@ class Listings(viewsets.ModelViewSet):
                 status=Booking.Status.PENDING,
             ).update(status=Booking.Status.REJECTED, updated_at=timezone.now())
 
+    # Возвращает все объявления текущего владельца, включая скрытые черновики.
     @extend_schema(responses=ListingSerializer(many=True), tags=["Listings"])
     @action(detail=False, methods=["get"], permission_classes=[IsAuthenticated])
     def mine(self, request):
         page = self.paginate_queryset(self.get_queryset())
         return self.get_paginated_response(self.get_serializer(page, many=True).data)
 
+    # Удаляет объявление или возвращает ошибку при наличии броней.
     def perform_destroy(self, instance):
         try:
             instance.delete()
         except ProtectedError as exc:
             raise ValidationError("This listing has bookings. Set is_active to false.") from exc
 
+    # Возвращает топ-20 популярных поисковых запросов по убыванию частоты.
     @extend_schema(responses=PopularQuerySerializer(many=True), tags=["Listings"])
     @action(detail=False, methods=["get"])
     def popular(self, request):
